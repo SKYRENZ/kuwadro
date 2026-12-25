@@ -15,7 +15,7 @@ export async function GET(request: Request, context: RouteContext) {
     const { code } = await context.params;
     const token = getBearerToken(request);
 
-    const result = getRoomSubmissions(code, token);
+    const result = await getRoomSubmissions(code, token);
     if (!result.ok) {
       return NextResponse.json(
         { error: result.error, code: result.code },

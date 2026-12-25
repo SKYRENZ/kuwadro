@@ -15,8 +15,8 @@ export async function GET(request: Request, context: RouteContext) {
     const isJoinCheck = url.searchParams.get('join') === '1';
 
     const result = isJoinCheck
-      ? validateJoinableRoom(code)
-      : getRoomByCode(code);
+      ? await validateJoinableRoom(code)
+      : await getRoomByCode(code);
 
     if (!result.ok) {
       return NextResponse.json(

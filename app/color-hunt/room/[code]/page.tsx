@@ -37,6 +37,7 @@ export default function ColorHuntRoomPage() {
   const [room, setRoom] = useState<GameRoomPublic | null>(null);
   const [session, setSession] = useState<RoomSession | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [stopPolling, setStopPolling] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isBusy, setIsBusy] = useState(false);
@@ -62,8 +63,18 @@ export default function ColorHuntRoomPage() {
       if (!res.ok || !data.valid || !data.room) {
         setError(data.error || 'Room not found.');
         setRoom(null);
+        // Stop polling immediately on permanent errors (404/410/400/403)
+        if (
+          res.status === 404 ||
+          res.status === 410 ||
+          res.status === 400 ||
+          res.status === 403
+        ) {
+          setStopPolling(true);
+        }
       } else {
         setError(null);
+        setStopPolling(data.room.status === 'closed');
         setRoom(data.room);
         if (
           saved &&
@@ -84,9 +95,9 @@ export default function ColorHuntRoomPage() {
     }
   }, [code]);
 
-  // Initial load + polling lobby state so connected players stay in sync
+  // Initial load + polling lobby state (stops on permanent 404/410/closed)
   useEffect(() => {
-    if (!code || room?.status === 'closed') return;
+    if (!code || stopPolling || room?.status === 'closed') return;
     const initial = setTimeout(() => {
       void fetchRoom();
     }, 0);
@@ -97,7 +108,7 @@ export default function ColorHuntRoomPage() {
       clearTimeout(initial);
       clearInterval(id);
     };
-  }, [code, room?.status, fetchRoom]);
+  }, [code, stopPolling, room?.status, fetchRoom]);
 
   const currentPlayer =
     room && session

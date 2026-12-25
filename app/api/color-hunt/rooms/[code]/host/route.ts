@@ -27,7 +27,7 @@ export async function POST(request: Request, context: RouteContext) {
       );
     }
 
-    const result = runHostAction(
+    const result = await runHostAction(
       code,
       token,
       action,

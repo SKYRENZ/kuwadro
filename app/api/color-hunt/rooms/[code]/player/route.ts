@@ -21,7 +21,7 @@ export async function PATCH(request: Request, context: RouteContext) {
       captureProgress?: unknown;
     };
 
-    const result = updatePlayerInRoom(code, token, body);
+    const result = await updatePlayerInRoom(code, token, body);
     if (!result.ok) {
       return NextResponse.json(
         { error: result.error, code: result.code },
@@ -43,7 +43,7 @@ export async function DELETE(request: Request, context: RouteContext) {
   try {
     const { code } = await context.params;
     const token = getBearerToken(request);
-    const result = leaveRoom(code, token);
+    const result = await leaveRoom(code, token);
 
     if (!result.ok) {
       return NextResponse.json(
