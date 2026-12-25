@@ -1,11 +1,12 @@
 "use client";
 
-import React, { Suspense, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import InterfaceModeToggle from '@/components/InterfaceModeToggle';
 import { useInterfaceMode } from '@/components/InterfaceModeProvider';
 import {
+  isValidRoomCodeFormat,
   type JoinValidationResponse,
   normalizeRoomCode,
 } from '@/lib/colorHunt/types';
@@ -16,40 +17,68 @@ function JoinGameContent() {
   const { effectiveMode } = useInterfaceMode();
   const isMobileMode = effectiveMode === 'mobile';
 
-  const initialCode = searchParams.get('code') ?? '';
-  const [roomCode, setRoomCode] = useState(normalizeRoomCode(initialCode));
+  const initialCode = normalizeRoomCode(searchParams.get('code') ?? '');
+  const [roomCode, setRoomCode] = useState(initialCode);
   const [isChecking, setIsChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [isConnectionError, setIsConnectionError] = useState(false);
+  const didAutoCheckRef = useRef(false);
 
-  const handleJoin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
+  const validateAndEnter = useCallback(
+    async (rawCode: string) => {
+      setError(null);
+      setIsConnectionError(false);
 
-    const normalized = normalizeRoomCode(roomCode);
-    if (!normalized) {
-      setError('Please enter a room code (for example, KWD-4827).');
-      return;
-    }
-
-    setIsChecking(true);
-    try {
-      const res = await fetch(
-        `/api/color-hunt/rooms/${encodeURIComponent(normalized)}?join=1`
-      );
-      const data = (await res.json().catch(() => ({}))) as Partial<JoinValidationResponse>;
-
-      if (!res.ok || !data.valid || !data.room) {
-        setError(data.error || 'Unable to join that room.');
+      const normalized = normalizeRoomCode(rawCode);
+      if (!normalized) {
+        setError('Please enter a room code (for example, KWD-4827).');
         return;
       }
 
-      router.push(`/color-hunt/room/${data.room.roomCode}`);
-    } catch (err) {
-      console.error('Join room lookup error:', err);
-      setError('Connection unavailable. Please check your internet and try again.');
-    } finally {
-      setIsChecking(false);
-    }
+      if (!isValidRoomCodeFormat(normalized)) {
+        setError('Invalid room code format. Example: KWD-4827.');
+        return;
+      }
+
+      setIsChecking(true);
+      try {
+        const res = await fetch(
+          `/api/color-hunt/rooms/${encodeURIComponent(normalized)}?join=1`,
+          { cache: 'no-store' }
+        );
+        const data = (await res.json().catch(() => ({}))) as Partial<JoinValidationResponse>;
+
+        if (!res.ok || !data.valid || !data.room) {
+          setError(data.error || 'Unable to join that room.');
+          return;
+        }
+
+        // Valid room — redirect to room page for guest registration (no manual typing needed)
+        router.push(`/color-hunt/room/${data.room.roomCode}`);
+      } catch (err) {
+        console.error('Join room lookup error:', err);
+        setIsConnectionError(true);
+        setError('Connection unavailable. Please check your internet and retry.');
+      } finally {
+        setIsChecking(false);
+      }
+    },
+    [router]
+  );
+
+  // Auto-validate room code when opened from a scanned QR code or invite link
+  useEffect(() => {
+    if (!initialCode || didAutoCheckRef.current) return;
+    didAutoCheckRef.current = true;
+    const t = setTimeout(() => {
+      void validateAndEnter(initialCode);
+    }, 0);
+    return () => clearTimeout(t);
+  }, [initialCode, validateAndEnter]);
+
+  const handleJoin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await validateAndEnter(roomCode);
   };
 
   return (
@@ -82,7 +111,7 @@ function JoinGameContent() {
           <InterfaceModeToggle />
         </div>
         <p className="mt-1.5 text-[#6B4E31] font-serif italic text-xs sm:text-sm text-center">
-          Enter a room code to join without an account
+          Enter a room code or scan a QR invite to join without an account
         </p>
       </header>
 
@@ -94,9 +123,18 @@ function JoinGameContent() {
           {error && (
             <div
               role="alert"
-              className="bg-[#2D1B11] text-[#FFE8D1] border-2 border-[#D97732] px-3.5 py-2.5 rounded-sm text-xs sm:text-sm"
+              className="bg-[#2D1B11] text-[#FFE8D1] border-2 border-[#D97732] px-3.5 py-2.5 rounded-sm text-xs sm:text-sm flex flex-col gap-2"
             >
-              {error}
+              <span>{error}</span>
+              {isConnectionError && (
+                <button
+                  type="button"
+                  onClick={() => void validateAndEnter(roomCode)}
+                  className="self-start min-h-[34px] px-3 py-1 bg-[#D97732] text-[#FFE8D1] rounded-sm text-[11px] font-black uppercase tracking-wider cursor-pointer"
+                >
+                  Retry
+                </button>
+              )}
             </div>
           )}
 
@@ -131,7 +169,7 @@ function JoinGameContent() {
           </button>
 
           <p className="text-[11px] text-[#FFE8D1]/70 text-center font-serif italic pt-1">
-            You can also open a shared invitation link directly in your browser.
+            Scanned QR codes validate and open player registration automatically.
           </p>
         </form>
       </section>
