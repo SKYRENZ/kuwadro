@@ -63,12 +63,13 @@ export default function ColorHuntRoomPage() {
       if (!res.ok || !data.valid || !data.room) {
         setError(data.error || 'Room not found.');
         setRoom(null);
-        // Stop polling immediately on permanent errors (404/410/400/403)
+        // Stop polling immediately on permanent errors (404/410/400/403 or DB permission error)
         if (
           res.status === 404 ||
           res.status === 410 ||
           res.status === 400 ||
-          res.status === 403
+          res.status === 403 ||
+          (data.code as string | undefined) === 'ROOM_PERMISSION_ERROR'
         ) {
           setStopPolling(true);
         }

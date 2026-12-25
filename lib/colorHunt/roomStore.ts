@@ -285,6 +285,7 @@ async function dbLoadRoomAndPlayers(
     .maybeSingle<DbRoomRow>();
 
   if (roomErr) {
+    const isPermissionError = roomErr.code === '42501';
     console.error('[ColorHunt] Room lookup error:', {
       code,
       dbCode: roomErr.code,
@@ -293,8 +294,10 @@ async function dbLoadRoomAndPlayers(
     return {
       ok: false,
       status: 500,
-      code: 'ROOM_LOOKUP_FAILED',
-      error: 'Unable to look up room right now. Please try again.',
+      code: isPermissionError ? 'ROOM_PERMISSION_ERROR' : 'ROOM_LOOKUP_FAILED',
+      error: isPermissionError
+        ? 'Color Hunt room storage permissions are not configured. Please try again later.'
+        : 'Unable to look up room right now. Please try again.',
     };
   }
 
@@ -323,6 +326,7 @@ async function dbLoadRoomAndPlayers(
     .order('joined_at', { ascending: true });
 
   if (playersErr) {
+    const isPermissionError = playersErr.code === '42501';
     console.error('[ColorHunt] Players lookup error:', {
       roomCode: code,
       dbCode: playersErr.code,
@@ -331,8 +335,10 @@ async function dbLoadRoomAndPlayers(
     return {
       ok: false,
       status: 500,
-      code: 'ROOM_LOOKUP_FAILED',
-      error: 'Unable to load room players right now. Please try again.',
+      code: isPermissionError ? 'ROOM_PERMISSION_ERROR' : 'ROOM_LOOKUP_FAILED',
+      error: isPermissionError
+        ? 'Color Hunt room storage permissions are not configured. Please try again later.'
+        : 'Unable to load room players right now. Please try again.',
     };
   }
 
