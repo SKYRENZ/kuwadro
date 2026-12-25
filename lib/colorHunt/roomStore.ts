@@ -264,6 +264,38 @@ export function validateCreateRoomInput(raw: unknown):
 // -----------------------------------------------------------------------------
 // Supabase PostgreSQL + Private Storage Helpers
 // -----------------------------------------------------------------------------
+async function dbTryTransitionToComparison(
+  supabase: SupabaseClient,
+  room: DbRoomRow,
+  latestPlayers: DbPlayerRow[]
+): Promise<{ status: GameRoomStatus; transitioned: boolean }> {
+  if (
+    room.status !== 'in_game' ||
+    latestPlayers.length === 0 ||
+    !latestPlayers.every((p) => p.has_submitted)
+  ) {
+    return { status: room.status, transitioned: false };
+  }
+
+  // Idempotent, race-safe conditional update: only transitions from 'in_game' once
+  const { error } = await supabase
+    .from('color_hunt_rooms')
+    .update({ status: 'comparison' })
+    .eq('id', room.id)
+    .eq('status', 'in_game');
+
+  if (error) {
+    console.error('[ColorHunt] Failed to transition room to comparison:', {
+      roomCode: room.room_code,
+      dbCode: error.code,
+      message: error.message,
+    });
+    return { status: room.status, transitioned: false };
+  }
+
+  return { status: 'comparison', transitioned: true };
+}
+
 async function dbLoadRoomAndPlayers(
   supabase: SupabaseClient,
   rawCode: string
@@ -285,6 +317,7 @@ async function dbLoadRoomAndPlayers(
     .maybeSingle<DbRoomRow>();
 
   if (roomErr) {
+    const isPermissionError = roomErr.code === '42501';
     console.error('[ColorHunt] Room lookup error:', {
       code,
       dbCode: roomErr.code,
@@ -293,8 +326,10 @@ async function dbLoadRoomAndPlayers(
     return {
       ok: false,
       status: 500,
-      code: 'ROOM_LOOKUP_FAILED',
-      error: 'Unable to look up room right now. Please try again.',
+      code: isPermissionError ? 'ROOM_PERMISSION_ERROR' : 'ROOM_LOOKUP_FAILED',
+      error: isPermissionError
+        ? 'Color Hunt room storage permissions are not configured. Please try again later.'
+        : 'Unable to look up room right now. Please try again.',
     };
   }
 
@@ -323,6 +358,7 @@ async function dbLoadRoomAndPlayers(
     .order('joined_at', { ascending: true });
 
   if (playersErr) {
+    const isPermissionError = playersErr.code === '42501';
     console.error('[ColorHunt] Players lookup error:', {
       roomCode: code,
       dbCode: playersErr.code,
@@ -331,15 +367,39 @@ async function dbLoadRoomAndPlayers(
     return {
       ok: false,
       status: 500,
-      code: 'ROOM_LOOKUP_FAILED',
-      error: 'Unable to load room players right now. Please try again.',
+      code: isPermissionError ? 'ROOM_PERMISSION_ERROR' : 'ROOM_LOOKUP_FAILED',
+      error: isPermissionError
+        ? 'Color Hunt room storage permissions are not configured. Please try again later.'
+        : 'Unable to load room players right now. Please try again.',
+    };
+  }
+
+  const playerRows = (players ?? []) as DbPlayerRow[];
+
+  // Self-healing recovery: if every actual participant already submitted while
+  // status remained 'in_game' (e.g., from a prior concurrent submit), atomically
+  // promote the room to 'comparison' now.
+  if (
+    room.status === 'in_game' &&
+    playerRows.length > 0 &&
+    playerRows.every((p) => p.has_submitted)
+  ) {
+    const promoted = await dbTryTransitionToComparison(
+      supabase,
+      room,
+      playerRows
+    );
+    return {
+      ok: true,
+      room: { ...room, status: promoted.status },
+      players: playerRows,
     };
   }
 
   return {
     ok: true,
     room,
-    players: (players ?? []) as DbPlayerRow[],
+    players: playerRows,
   };
 }
 
@@ -1238,29 +1298,55 @@ export async function submitPlayerEntry(
     }
 
     const layout = getLayoutById(room.layout_id);
-    const { data: updatedPlayer } = await supabase
+    const { error: playerUpdateErr } = await supabase
       .from('color_hunt_players')
       .update({
         has_submitted: true,
         capture_progress: layout.count,
         last_seen_at: submittedAt,
       })
-      .eq('id', player.id)
-      .select('*')
-      .single<DbPlayerRow>();
+      .eq('id', player.id);
 
-    const nextPlayers = players.map((p) =>
-      p.id === player.id && updatedPlayer ? updatedPlayer : p
-    );
-    let nextStatus: GameRoomStatus = room.status;
-    if (nextPlayers.length > 0 && nextPlayers.every((p) => p.has_submitted)) {
-      nextStatus = 'comparison';
-      await supabase.from('color_hunt_rooms').update({ status: 'comparison' }).eq('id', room.id);
+    if (playerUpdateErr) {
+      console.error('[ColorHunt] Failed to mark player submitted:', {
+        roomCode: room.room_code,
+        dbCode: playerUpdateErr.code,
+        message: playerUpdateErr.message,
+      });
+      return {
+        ok: false,
+        status: 500,
+        code: 'SUBMIT_FAILED',
+        error: 'Your submission could not be finalized. Please retry.',
+      };
     }
+
+    // Re-query authoritative participant rows AFTER updating this player so
+    // concurrent submissions can never miss each other's completion status.
+    const { data: freshPlayers, error: freshErr } = await supabase
+      .from('color_hunt_players')
+      .select('*')
+      .eq('room_id', room.id)
+      .order('joined_at', { ascending: true });
+
+    const authoritativePlayers =
+      !freshErr && freshPlayers
+        ? (freshPlayers as DbPlayerRow[])
+        : players.map((p) =>
+            p.id === player.id
+              ? { ...p, has_submitted: true, capture_progress: layout.count }
+              : p
+          );
+
+    const { status: nextStatus } = await dbTryTransitionToComparison(
+      supabase,
+      room,
+      authoritativePlayers
+    );
 
     return {
       ok: true,
-      room: mapDbRoom({ ...room, status: nextStatus }, nextPlayers),
+      room: mapDbRoom({ ...room, status: nextStatus }, authoritativePlayers),
       submittedAt,
     };
   }

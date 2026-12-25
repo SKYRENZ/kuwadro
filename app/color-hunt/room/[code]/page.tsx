@@ -7,6 +7,7 @@ import InterfaceModeToggle from '@/components/InterfaceModeToggle';
 import { useInterfaceMode } from '@/components/InterfaceModeProvider';
 import ColorHuntCapture from '@/components/ColorHuntCapture';
 import ColorHuntGallery from '@/components/ColorHuntGallery';
+import RoomQrCard from '@/components/RoomQrCard';
 import { getLayoutById } from '@/lib/layouts';
 import {
   type GameRoomPublic,
@@ -41,7 +42,6 @@ export default function ColorHuntRoomPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isBusy, setIsBusy] = useState(false);
-  const [copied, setCopied] = useState(false);
 
   // Guest join form state
   const [joinName, setJoinName] = useState('');
@@ -63,12 +63,13 @@ export default function ColorHuntRoomPage() {
       if (!res.ok || !data.valid || !data.room) {
         setError(data.error || 'Room not found.');
         setRoom(null);
-        // Stop polling immediately on permanent errors (404/410/400/403)
+        // Stop polling immediately on permanent errors (404/410/400/403 or DB permission error)
         if (
           res.status === 404 ||
           res.status === 410 ||
           res.status === 400 ||
-          res.status === 403
+          res.status === 403 ||
+          (data.code as string | undefined) === 'ROOM_PERMISSION_ERROR'
         ) {
           setStopPolling(true);
         }
@@ -96,6 +97,7 @@ export default function ColorHuntRoomPage() {
   }, [code]);
 
   // Initial load + polling lobby state (stops on permanent 404/410/closed)
+  // Also refreshes immediately when tab becomes visible or network reconnects.
   useEffect(() => {
     if (!code || stopPolling || room?.status === 'closed') return;
     const initial = setTimeout(() => {
@@ -104,9 +106,21 @@ export default function ColorHuntRoomPage() {
     const id = setInterval(() => {
       void fetchRoom();
     }, LOBBY_POLL_INTERVAL_MS);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchRoom();
+      }
+    };
+    const handleOnline = () => {
+      void fetchRoom();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('online', handleOnline);
     return () => {
       clearTimeout(initial);
       clearInterval(id);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('online', handleOnline);
     };
   }, [code, stopPolling, room?.status, fetchRoom]);
 
@@ -116,27 +130,20 @@ export default function ColorHuntRoomPage() {
       : null;
 
   const layout = room ? getLayoutById(room.layoutId) : null;
-  const inviteUrl =
-    typeof window !== 'undefined' && room
-      ? `${window.location.origin}/color-hunt/room/${room.roomCode}`
-      : '';
+  const inviteUrl = (() => {
+    if (typeof window === 'undefined' || !room) return '';
+    let base = window.location.origin;
+    if (base.includes('localhost') || base.includes('127.0.0.1')) {
+      base = 'https://kuwadro.vercel.app';
+    }
+    return `${base}/color-hunt/join?code=${encodeURIComponent(room.roomCode)}`;
+  })();
 
   const takenColors = new Set(
     (room?.players ?? [])
       .filter((p) => p.id !== currentPlayer?.id && p.assignedColor !== null)
       .map((p) => p.assignedColor as string)
   );
-
-  const handleCopyInvite = async () => {
-    if (!inviteUrl) return;
-    try {
-      await navigator.clipboard.writeText(inviteUrl);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setCopied(false);
-    }
-  };
 
   const handleJoinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -519,22 +526,8 @@ export default function ColorHuntRoomPage() {
                 </div>
               </div>
 
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="text"
-                  readOnly
-                  value={inviteUrl}
-                  aria-label="Room invitation link"
-                  className="flex-1 min-h-[40px] px-3 py-1.5 bg-[#2D1B11] text-[#FFE8D1] border border-[#FFE8D1]/30 rounded-sm text-xs font-mono truncate"
-                />
-                <button
-                  type="button"
-                  onClick={handleCopyInvite}
-                  className="min-h-[40px] px-4 py-1.5 bg-[#FFE8D1] text-[#3D2314] border-2 border-[#D97732] rounded-sm text-xs font-black uppercase tracking-wider cursor-pointer shrink-0"
-                >
-                  {copied ? 'Copied!' : 'Copy Link'}
-                </button>
-              </div>
+              {/* QR Code, Copy Link, Share Link, Save QR */}
+              <RoomQrCard roomCode={room.roomCode} inviteUrl={inviteUrl} />
             </div>
 
             {/* Unjoined Guest Registration Form */}
