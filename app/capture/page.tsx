@@ -1,6 +1,7 @@
 "use client";
 
 import React, { Suspense } from 'react';
+import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import CameraView from '@/components/CameraView';
 import InterfaceModeToggle from '@/components/InterfaceModeToggle';
@@ -28,9 +29,8 @@ const CaptureContent = () => {
         }`}
       >
         <div className="grid grid-cols-[auto_1fr_auto] items-center gap-2 sm:gap-4">
-          <button
-            type="button"
-            onClick={() => window.location.href = '/choose-layout'}
+          <Link
+            href="/choose-layout"
             aria-label="Choose a new frame"
             className="min-h-[38px] sm:min-h-[40px] text-[#FFE8D1] bg-[#8B4513] font-bold border-2 border-[#3D2314] px-2.5 sm:px-4 py-1.5 hover:translate-x-[1px] hover:translate-y-[1px] shadow-[3px_3px_0_0_#3D2314] hover:shadow-[2px_2px_0_0_#3D2314] active:translate-x-[3px] active:translate-y-[3px] active:shadow-none transition-all inline-flex gap-1.5 items-center rounded-sm text-xs sm:text-sm whitespace-nowrap shrink-0 cursor-pointer"
           >
@@ -43,7 +43,7 @@ const CaptureContent = () => {
                 <span className="sm:hidden">Frame</span>
               </>
             )}
-          </button>
+          </Link>
 
           <h1
             className={`font-black text-[#3D2314] tracking-tight uppercase drop-shadow-sm text-center leading-none truncate ${

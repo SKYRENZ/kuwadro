@@ -421,6 +421,7 @@ export default function ColorHuntCapture({
           </div>
 
           <div className="w-full max-w-lg aspect-[4/3] bg-[#2D1B11] border-4 border-[#FFE8D1] overflow-hidden rounded-sm">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={pendingPhoto}
               alt="Captured photo review"
@@ -477,6 +478,7 @@ export default function ColorHuntCapture({
                     } bg-[#EFE6D5]/10`}
                   >
                     {src && (
+                      // eslint-disable-next-line @next/next/no-img-element
                       <img src={src} alt={`Slot ${i + 1}`} className="w-full h-full object-cover" />
                     )}
                     <span className="absolute top-0.5 left-0.5 w-4 h-4 bg-[#3D2314]/90 text-[#FFE8D1] text-[8px] font-black flex items-center justify-center rounded-full">
@@ -647,6 +649,7 @@ export default function ColorHuntCapture({
               {slots.map((src, i) => (
                 <div key={i} className="relative aspect-[4/3] overflow-hidden bg-[#2D1B11]">
                   {src && (
+                    // eslint-disable-next-line @next/next/no-img-element
                     <img src={src} alt={`Shot ${i + 1}`} className="w-full h-full object-cover" />
                   )}
                   <span className="absolute top-1 left-1 w-5 h-5 bg-[#3D2314]/90 text-[#FFE8D1] text-[10px] font-black flex items-center justify-center rounded-full border border-[#FFE8D1]/40">

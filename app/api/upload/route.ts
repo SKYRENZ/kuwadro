@@ -42,8 +42,10 @@ export async function POST(request: Request) {
     }
 
     return NextResponse.json({ url: data.secure_url });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('API Upload error:', error);
-    return NextResponse.json({ error: error.message || 'Internal server error' }, { status: 500 });
+    const message =
+      error instanceof Error ? error.message : 'Internal server error';
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }

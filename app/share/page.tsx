@@ -61,6 +61,8 @@ export default async function SharePage(props: Props) {
         {imgUrl ? (
           <div className="bg-[#FFE8D1] p-3 sm:p-4 shadow-[8px_8px_0px_0px_#3D2314] sm:shadow-[12px_12px_0px_0px_#3D2314] border-4 border-[#3D2314] rounded-sm sm:rotate-1 hover:rotate-0 transition-transform duration-300 w-full max-w-md mx-auto">
             <div className="bg-[#3D2314] overflow-hidden border-2 border-[#3D2314] relative flex items-center justify-center">
+              {/* External shared image URL — rendered directly to avoid optimization proxy costs */}
+              {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src={imgUrl}
                 alt="Shared Frame"

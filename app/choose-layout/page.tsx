@@ -1,6 +1,7 @@
 "use client";
 
 import React from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import LayoutSelector from '@/components/LayoutSelector';
 import InterfaceModeToggle from '@/components/InterfaceModeToggle';
@@ -28,15 +29,14 @@ const ChooseLayoutPage = () => {
         }`}
       >
         <div className="grid grid-cols-[auto_1fr_auto] items-center gap-2 sm:gap-4">
-          <button
-            type="button"
-            onClick={() => window.location.href = '/'}
+          <Link
+            href="/"
             aria-label="Back to home"
             className="min-h-[38px] min-w-[38px] sm:min-h-[40px] text-[#FFE8D1] bg-[#8B4513] font-bold border-2 border-[#3D2314] px-2.5 sm:px-4 py-1.5 text-xs sm:text-sm hover:translate-x-[1px] hover:translate-y-[1px] shadow-[3px_3px_0_0_#3D2314] hover:shadow-[2px_2px_0_0_#3D2314] active:translate-x-[3px] active:translate-y-[3px] active:shadow-none transition-all inline-flex gap-1.5 items-center justify-center rounded-sm whitespace-nowrap shrink-0 cursor-pointer"
           >
             <span aria-hidden="true" className="text-sm sm:text-base leading-none">←</span>
             {!isMobileMode && <span className="hidden sm:inline">Back</span>}
-          </button>
+          </Link>
 
           <h1
             className={`font-black text-[#3D2314] tracking-tight uppercase drop-shadow-sm text-center leading-tight truncate ${
