@@ -8,7 +8,7 @@ import React, {
   useSyncExternalStore,
 } from 'react';
 import { startCameraStream, captureFrame, stopCameraStream } from '@/lib/camera';
-import { generatePrintImage } from '@/lib/print';
+import { generateSubmissionBlob } from '@/lib/print';
 import type { LayoutConfig } from '@/lib/layouts';
 import type {
   GamePlayerPublic,
@@ -98,6 +98,14 @@ export default function ColorHuntCapture({
     retakeSlotIndex !== null
       ? retakeSlotIndex
       : slots.findIndex((s) => s === null);
+
+  const resetFlash = useCallback(() => {
+    if (flashTimeoutRef.current !== null) {
+      clearTimeout(flashTimeoutRef.current);
+      flashTimeoutRef.current = null;
+    }
+    setIsFlashing(false);
+  }, []);
 
   const clearTimers = useCallback(() => {
     if (countdownIntervalRef.current !== null) {
@@ -192,21 +200,25 @@ export default function ColorHuntCapture({
     if (!isMountedRef.current || !videoRef.current) return;
     try {
       setCaptureError(null);
+      resetFlash();
       setIsFlashing(true);
-      if (flashTimeoutRef.current !== null) clearTimeout(flashTimeoutRef.current);
-      flashTimeoutRef.current = setTimeout(() => {
-        if (isMountedRef.current) setIsFlashing(false);
-        flashTimeoutRef.current = null;
-      }, 350);
 
       // Temporary photo stays strictly client-side until accepted
       const dataUrl = captureFrame(videoRef.current);
-      setPendingPhoto(dataUrl);
+      if (flashTimeoutRef.current !== null) clearTimeout(flashTimeoutRef.current);
+      flashTimeoutRef.current = setTimeout(() => {
+        flashTimeoutRef.current = null;
+        if (isMountedRef.current) {
+          setIsFlashing(false);
+          setPendingPhoto(dataUrl);
+        }
+      }, 180);
     } catch (err) {
       console.error('Color Hunt capture failed:', err);
+      resetFlash();
       setCaptureError('Failed to capture photo. Please try again.');
     }
-  }, []);
+  }, [resetFlash]);
 
   const handleCapture = useCallback(() => {
     if (
@@ -248,11 +260,13 @@ export default function ColorHuntCapture({
 
   const handleCancelCountdown = () => {
     clearTimers();
+    setIsFlashing(false);
     setCountdown(null);
   };
 
   const handleAcceptPhoto = () => {
     if (!pendingPhoto || targetSlotIndex < 0) return;
+    resetFlash();
     const nextSlots = [...slots];
     nextSlots[targetSlotIndex] = pendingPhoto;
     setSlots(nextSlots);
@@ -265,16 +279,19 @@ export default function ColorHuntCapture({
 
   const handleDiscardPhoto = () => {
     // Discard temporary image — never uploaded, progress unchanged
+    resetFlash();
     setPendingPhoto(null);
   };
 
   const handleStartSlotRetake = (index: number) => {
+    resetFlash();
     setCaptureError(null);
     setPendingPhoto(null);
     setRetakeSlotIndex(index);
   };
 
   const handleCancelRetake = () => {
+    resetFlash();
     setPendingPhoto(null);
     setRetakeSlotIndex(null);
   };
@@ -296,36 +313,45 @@ export default function ColorHuntCapture({
     setIsSubmitting(true);
     setCaptureError(null);
     try {
-      const composed = await generatePrintImage(completed, layout.id);
+      const blob = await generateSubmissionBlob(completed, layout.id);
+      const ext = blob.type === 'image/webp' ? 'webp' : 'jpg';
+      const formData = new FormData();
+      formData.append('file', blob, `color-hunt-${layout.id}.${ext}`);
+
       const res = await fetch(
         `/api/color-hunt/rooms/${encodeURIComponent(roomCode)}/submit`,
         {
           method: 'POST',
           headers: {
-            'Content-Type': 'application/json',
             Authorization: `Bearer ${sessionToken}`,
           },
-          body: JSON.stringify({ image: composed }),
+          body: formData,
         }
       );
+
+      if (res.status === 413) {
+        throw new Error('Your photo is too large. Please try again.');
+      }
 
       const data = (await res.json().catch(() => ({}))) as {
         room?: GameRoomPublic;
         error?: string;
       };
       if (!res.ok || !data.room) {
-        throw new Error(data.error || 'Failed to submit your Color Hunt entry.');
+        throw new Error(data.error || 'Your submission could not be completed.');
       }
 
       setConfirmingSubmit(false);
       onSubmitted(data.room);
     } catch (err: unknown) {
       console.error('Color Hunt submit error:', err);
-      setCaptureError(
-        err instanceof Error
+      const message =
+        err instanceof TypeError
+          ? 'Upload failed. Check your connection and retry.'
+          : err instanceof Error
           ? err.message
-          : 'Unable to submit your entry. Please try again.'
-      );
+          : 'Your submission could not be completed.';
+      setCaptureError(message);
       setConfirmingSubmit(false);
     } finally {
       setIsSubmitting(false);
@@ -482,7 +508,7 @@ export default function ColorHuntCapture({
             </div>
 
             <div className="relative w-full aspect-[4/3] max-h-[60dvh] bg-[#2D1B11] flex items-center justify-center overflow-hidden">
-              {isFlashing && (
+              {isFlashing && pendingPhoto === null && (
                 <div className="absolute inset-0 z-50 bg-white animate-pulse pointer-events-none" aria-hidden="true" />
               )}
 

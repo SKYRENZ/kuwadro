@@ -1,6 +1,10 @@
 /**
  * Print utility functions — handles aspect-ratio-safe image composition
  * for solo, grid, vertical strip, and horizontal strip layouts.
+ *
+ * - generatePrintImage(): Full-resolution lossless PNG for local downloads.
+ * - generateSubmissionBlob(): Optimized WebP/JPEG Blob for network submissions
+ *   (keeps payloads well below Vercel's 4.5 MB serverless body limit).
  */
 
 import { getExportDimensions, getLayoutById } from '@/lib/layouts';
@@ -26,11 +30,9 @@ function drawImageCover(
   let sh = img.naturalHeight;
 
   if (srcRatio > dstRatio) {
-    // Source is wider — crop sides
     sw = img.naturalHeight * dstRatio;
     sx = (img.naturalWidth - sw) / 2;
   } else if (srcRatio < dstRatio) {
-    // Source is taller — crop top/bottom
     sh = img.naturalWidth / dstRatio;
     sy = (img.naturalHeight - sh) / 2;
   }
@@ -48,13 +50,10 @@ function loadImage(src: string, index: number): Promise<HTMLImageElement> {
   });
 }
 
-/**
- * Composites captured images into the selected Kuwadro layout frame.
- */
-export const generatePrintImage = async (
+async function composeLayoutCanvas(
   images: string[],
   layoutId: string
-): Promise<string> => {
+): Promise<HTMLCanvasElement> {
   if (!images || images.length === 0) {
     throw new Error('No images provided to compose.');
   }
@@ -135,7 +134,91 @@ export const generatePrintImage = async (
   const dateWidth = ctx.measureText(date).width;
   ctx.fillText(date, canvas.width - padding - dateWidth, footerCenterY + 8);
 
+  return canvas;
+}
+
+/**
+ * Full-resolution lossless PNG for local Photo Booth downloads (unchanged quality).
+ */
+export const generatePrintImage = async (
+  images: string[],
+  layoutId: string
+): Promise<string> => {
+  const canvas = await composeLayoutCanvas(images, layoutId);
   return canvas.toDataURL('image/png', 1.0);
+};
+
+function canvasToBlob(
+  canvas: HTMLCanvasElement,
+  mimeType: string,
+  quality: number
+): Promise<Blob | null> {
+  return new Promise((resolve) => {
+    canvas.toBlob((blob) => resolve(blob), mimeType, quality);
+  });
+}
+
+function scaleCanvas(
+  source: HTMLCanvasElement,
+  maxEdge: number
+): HTMLCanvasElement {
+  const longest = Math.max(source.width, source.height);
+  if (longest <= maxEdge) return source;
+
+  const scale = maxEdge / longest;
+  const target = document.createElement('canvas');
+  target.width = Math.max(1, Math.round(source.width * scale));
+  target.height = Math.max(1, Math.round(source.height * scale));
+  const ctx = target.getContext('2d');
+  if (!ctx) return source;
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(source, 0, 0, target.width, target.height);
+  return target;
+}
+
+const SUBMISSION_MAX_TARGET_BYTES = 950 * 1024; // Target ~950 KB raw
+const SUBMISSION_HARD_LIMIT_BYTES = 2.8 * 1024 * 1024; // Safety cap well below Vercel 4.5 MB
+
+/**
+ * Generates an optimized WebP/JPEG Blob strictly for Color Hunt submissions.
+ * Never alters local download quality in generatePrintImage().
+ */
+export const generateSubmissionBlob = async (
+  images: string[],
+  layoutId: string
+): Promise<Blob> => {
+  const fullCanvas = await composeLayoutCanvas(images, layoutId);
+  const attempts: Array<{ maxEdge: number; quality: number }> = [
+    { maxEdge: 1440, quality: 0.84 },
+    { maxEdge: 1280, quality: 0.74 },
+    { maxEdge: 1080, quality: 0.64 },
+  ];
+
+  // Prefer WebP when supported, fallback to JPEG
+  const mimeCandidates = ['image/webp', 'image/jpeg'];
+  let bestBlob: Blob | null = null;
+
+  for (const { maxEdge, quality } of attempts) {
+    const scaled = scaleCanvas(fullCanvas, maxEdge);
+    for (const mime of mimeCandidates) {
+      const blob = await canvasToBlob(scaled, mime, quality);
+      if (!blob || blob.type !== mime) continue;
+      if (!bestBlob || blob.size < bestBlob.size) {
+        bestBlob = blob;
+      }
+      if (blob.size <= SUBMISSION_MAX_TARGET_BYTES) {
+        return blob;
+      }
+    }
+  }
+
+  if (bestBlob && bestBlob.size <= SUBMISSION_HARD_LIMIT_BYTES) {
+    return bestBlob;
+  }
+
+  throw new Error('Your photo is too large. Please try again.');
 };
 
 /**
