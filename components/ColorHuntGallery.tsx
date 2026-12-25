@@ -193,6 +193,7 @@ export default function ColorHuntGallery({
                 aria-label={`View ${entry.displayName}'s completed layout full screen`}
                 className="w-full bg-[#FFE8D1] border-2 border-[#3D2314] rounded-[2px] p-1.5 cursor-pointer hover:border-[#D97732] transition-colors flex items-center justify-center overflow-hidden"
               >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   src={entry.imageDataUrl}
                   alt={`${entry.displayName}'s Color Hunt entry (${color?.name ?? 'color'})`}
@@ -280,6 +281,7 @@ export default function ColorHuntGallery({
 
             {/* Image */}
             <div className="flex-1 min-h-0 bg-[#FFE8D1] border-2 border-[#3D2314] p-2 flex items-center justify-center overflow-auto">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src={activeEntry.imageDataUrl}
                 alt={`${activeEntry.displayName}'s completed Color Hunt layout`}
