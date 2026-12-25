@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { submitPlayerEntry } from '@/lib/colorHunt/roomStore';
+import { checkRateLimit } from '@/lib/colorHunt/rateLimit';
 
 type RouteContext = {
   params: Promise<{ code: string }>;
@@ -14,6 +15,17 @@ function getBearerToken(request: Request): string {
 }
 
 export async function POST(request: Request, context: RouteContext) {
+  const limit = checkRateLimit(request, 'submit-entry', 12, 60_000);
+  if (!limit.allowed) {
+    return NextResponse.json(
+      { error: 'Too many submission attempts. Please wait a moment and retry.' },
+      {
+        status: 429,
+        headers: { 'Retry-After': String(limit.retryAfterSec) },
+      }
+    );
+  }
+
   try {
     const { code } = await context.params;
     const token = getBearerToken(request);

@@ -29,10 +29,13 @@ export async function GET(request: Request, context: RouteContext) {
       );
     }
 
-    return NextResponse.json({
-      valid: true,
-      room: result.room,
-    });
+    return NextResponse.json(
+      {
+        valid: true,
+        room: result.room,
+      },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
   } catch (err: unknown) {
     console.error('Color Hunt room lookup failed:', err);
     return NextResponse.json(

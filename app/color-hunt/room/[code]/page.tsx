@@ -6,6 +6,7 @@ import { useParams, useRouter } from 'next/navigation';
 import InterfaceModeToggle from '@/components/InterfaceModeToggle';
 import { useInterfaceMode } from '@/components/InterfaceModeProvider';
 import ColorHuntCapture from '@/components/ColorHuntCapture';
+import ColorHuntGallery from '@/components/ColorHuntGallery';
 import { getLayoutById } from '@/lib/layouts';
 import {
   type GameRoomPublic,
@@ -308,7 +309,11 @@ export default function ColorHuntRoomPage() {
 
       <section
         className={`relative z-10 flex-1 w-full pb-8 ${
-          isMobileMode ? 'max-w-md' : 'max-w-3xl'
+          isMobileMode
+            ? 'max-w-md'
+            : room?.status === 'comparison'
+            ? 'max-w-5xl'
+            : 'max-w-3xl'
         }`}
       >
         {actionError && (
@@ -357,26 +362,31 @@ export default function ColorHuntRoomPage() {
             </Link>
           </div>
         ) : room.status === 'comparison' ? (
-          /* ───── COMPARISON READY (CH.6 PLACEHOLDER) ───── */
-          <div className="bg-[#3D2314] text-[#FFE8D1] border-4 border-[#3D2314] rounded-sm shadow-[8px_8px_0_0_#D97732] p-6 sm:p-8 text-center flex flex-col items-center gap-4">
-            <span className="inline-block px-3 py-1 text-[10px] font-black uppercase tracking-[0.2em] bg-[#16A34A] border border-[#FFE8D1] rounded-sm">
-              All Players Submitted
-            </span>
-            <h2
-              className="text-2xl sm:text-3xl font-black uppercase"
-              style={{ fontFamily: 'ui-serif, Georgia, serif' }}
-            >
-              Ready to Compare!
-            </h2>
-            <p className="text-xs sm:text-sm text-[#FFE8D1]/80 font-serif italic max-w-md">
-              Every player has submitted their completed layout. The shared visual comparison gallery is planned for Phase CH.6.
-            </p>
-            <div className="w-full max-w-md p-3 bg-[#FFE8D1]/10 border-2 border-dashed border-[#FFE8D1]/35 rounded-sm">
-              <p className="text-[10px] font-black uppercase tracking-[0.18em] text-[#D97732]">
-                Next: Phase CH.6 — Comparison Gallery
+          /* ───── COMPARISON GALLERY (CH.6) ───── */
+          session && layout ? (
+            <ColorHuntGallery
+              roomCode={room.roomCode}
+              sessionToken={session.token}
+              layoutName={layout.name}
+              isHost={session.isHost}
+              onCloseRoom={() => {
+                void handleHostAction('close');
+              }}
+            />
+          ) : (
+            <div className="bg-[#3D2314] text-[#FFE8D1] border-4 border-[#3D2314] rounded-sm shadow-[8px_8px_0_0_#D97732] p-6 sm:p-8 text-center flex flex-col items-center gap-3">
+              <h2 className="text-xl font-black uppercase">Private Gallery</h2>
+              <p className="text-xs sm:text-sm text-[#FFE8D1]/80 font-serif italic max-w-md">
+                Only players who participated in this Color Hunt room can view the comparison gallery.
               </p>
+              <Link
+                href="/color-hunt"
+                className="min-h-[44px] inline-flex items-center justify-center px-5 py-2.5 bg-[#D97732] text-[#FFE8D1] border-2 border-[#FFE8D1] rounded-sm text-xs font-black uppercase tracking-wider"
+              >
+                Back to Color Hunt
+              </Link>
             </div>
-          </div>
+          )
         ) : room.status === 'in_game' ? (
           /* ───── ACTIVE GAME: WAITING ROOM OR CAPTURE (CH.4 / CH.5) ───── */
           currentPlayer && session && layout ? (

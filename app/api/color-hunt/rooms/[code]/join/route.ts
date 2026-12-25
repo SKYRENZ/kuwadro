@@ -1,11 +1,23 @@
 import { NextResponse } from 'next/server';
 import { joinRoomAsPlayer } from '@/lib/colorHunt/roomStore';
+import { checkRateLimit } from '@/lib/colorHunt/rateLimit';
 
 type RouteContext = {
   params: Promise<{ code: string }>;
 };
 
 export async function POST(request: Request, context: RouteContext) {
+  const limit = checkRateLimit(request, 'join-room', 20, 60_000);
+  if (!limit.allowed) {
+    return NextResponse.json(
+      { error: 'Too many join attempts. Please wait a moment and retry.' },
+      {
+        status: 429,
+        headers: { 'Retry-After': String(limit.retryAfterSec) },
+      }
+    );
+  }
+
   try {
     const { code } = await context.params;
     const body = (await request.json().catch(() => ({}))) as {

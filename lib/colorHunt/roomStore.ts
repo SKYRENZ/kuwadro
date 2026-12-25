@@ -10,6 +10,7 @@
 import crypto from 'crypto';
 import { getLayoutById, LAYOUTS } from '@/lib/layouts';
 import {
+  type ComparisonSubmission,
   type CreateRoomInput,
   type GamePlayerPublic,
   type GameRoomPublic,
@@ -648,8 +649,11 @@ export function leaveRoom(
 
   if (player.isHost) {
     room.status = 'closed';
+    // Immediately clear stored submission payloads when room closes
+    room.submissions = [];
   } else {
     room.players = room.players.filter((p) => p.id !== player.id);
+    room.submissions = room.submissions.filter((s) => s.playerId !== player.id);
   }
 
   return { ok: true, room: toPublicRoom(room) };
@@ -677,6 +681,8 @@ export function runHostAction(
 
   if (action === 'close') {
     room.status = 'closed';
+    // Immediately release stored submission payloads on close
+    room.submissions = [];
     return { ok: true, room: toPublicRoom(room) };
   }
 
@@ -826,4 +832,52 @@ export function submitPlayerEntry(
   }
 
   return { ok: true, room: toPublicRoom(room), submittedAt };
+}
+
+export function getRoomSubmissions(
+  rawCode: string,
+  token: string
+): ActionResult<{ room: GameRoomPublic; submissions: ComparisonSubmission[] }> {
+  const lookup = getMutableRoom(rawCode);
+  if (!lookup.ok) return lookup;
+  const { room } = lookup;
+
+  const actor = authenticatePlayer(room, token);
+  if (!actor) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'UNAUTHORIZED',
+      error: 'Only players in this room can view the comparison gallery.',
+    };
+  }
+
+  if (room.status !== 'comparison') {
+    return {
+      ok: false,
+      status: 409,
+      code: 'NOT_READY_FOR_COMPARISON',
+      error:
+        'Submissions remain private until all active players have finished.',
+    };
+  }
+
+  const playersById = new Map(room.players.map((p) => [p.id, p]));
+  const submissions: ComparisonSubmission[] = room.submissions.map((sub) => {
+    const owner = playersById.get(sub.playerId);
+    return {
+      id: sub.id,
+      playerId: sub.playerId,
+      displayName: owner?.displayName ?? 'Player',
+      assignedColor: owner?.assignedColor ?? null,
+      imageDataUrl: sub.imageDataUrl,
+      submittedAt: sub.submittedAt,
+    };
+  });
+
+  return {
+    ok: true,
+    room: toPublicRoom(room),
+    submissions,
+  };
 }
