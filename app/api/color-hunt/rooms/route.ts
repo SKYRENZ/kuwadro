@@ -3,8 +3,20 @@ import {
   createColorHuntRoom,
   validateCreateRoomInput,
 } from '@/lib/colorHunt/roomStore';
+import { checkRateLimit } from '@/lib/colorHunt/rateLimit';
 
 export async function POST(request: Request) {
+  const limit = checkRateLimit(request, 'create-room', 10, 60_000);
+  if (!limit.allowed) {
+    return NextResponse.json(
+      { error: 'Too many rooms created. Please wait a moment and retry.' },
+      {
+        status: 429,
+        headers: { 'Retry-After': String(limit.retryAfterSec) },
+      }
+    );
+  }
+
   try {
     const rawBody = await request.json().catch(() => null);
     const validation = validateCreateRoomInput(rawBody);

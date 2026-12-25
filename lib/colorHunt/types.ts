@@ -51,6 +51,15 @@ export interface GamePlayerPublic {
   hasSubmitted: boolean;
 }
 
+export interface ComparisonSubmission {
+  id: string;
+  playerId: string;
+  displayName: string;
+  assignedColor: string | null;
+  imageDataUrl: string;
+  submittedAt: string;
+}
+
 export interface GameRoomPublic {
   id: string;
   roomCode: string;
