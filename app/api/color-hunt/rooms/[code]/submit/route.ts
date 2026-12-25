@@ -74,7 +74,7 @@ export async function POST(request: Request, context: RouteContext) {
       imageDataUrl = typeof body.image === 'string' ? body.image : '';
     }
 
-    const result = submitPlayerEntry(code, token, imageDataUrl);
+    const result = await submitPlayerEntry(code, token, imageDataUrl);
     if (!result.ok) {
       return NextResponse.json(
         { error: result.error, code: result.code },

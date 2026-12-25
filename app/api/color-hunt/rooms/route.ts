@@ -25,7 +25,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: validation.error }, { status: 400 });
     }
 
-    const result = createColorHuntRoom(validation.data);
+    const result = await createColorHuntRoom(validation.data);
     return NextResponse.json(result, { status: 201 });
   } catch (err: unknown) {
     console.error('Color Hunt room creation failed:', err);

@@ -25,7 +25,7 @@ export async function POST(request: Request, context: RouteContext) {
       colorId?: unknown;
     };
 
-    const result = joinRoomAsPlayer(code, body);
+    const result = await joinRoomAsPlayer(code, body);
     if (!result.ok) {
       return NextResponse.json(
         { error: result.error, code: result.code },
