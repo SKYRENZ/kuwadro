@@ -27,6 +27,7 @@ export async function GET(request: Request, context: RouteContext) {
       {
         room: result.room,
         submissions: result.submissions,
+        votingSummary: result.votingSummary,
       },
       { headers: { 'Cache-Control': 'no-store' } }
     );

@@ -20,7 +20,12 @@ export async function POST(request: Request, context: RouteContext) {
     };
 
     const action = body.action;
-    if (action !== 'start' && action !== 'remove' && action !== 'close') {
+    if (
+      action !== 'start' &&
+      action !== 'remove' &&
+      action !== 'close' &&
+      action !== 'start_voting'
+    ) {
       return NextResponse.json(
         { error: 'Unsupported host action.' },
         { status: 400 }

@@ -253,7 +253,7 @@ export default function ColorHuntRoomPage() {
   };
 
   const handleHostAction = async (
-    action: 'start' | 'remove' | 'close',
+    action: 'start' | 'remove' | 'close' | 'start_voting',
     targetPlayerId?: string
   ) => {
     if (!room || !session?.isHost) return;
@@ -286,6 +286,20 @@ export default function ColorHuntRoomPage() {
       setIsBusy(false);
     }
   };
+
+  const handleRoomUpdate = useCallback((updated: GameRoomPublic) => {
+    setRoom(updated);
+  }, []);
+
+  const handleStartVotingAction = useCallback(() => {
+    void handleHostAction('start_voting');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room?.roomCode, session?.isHost, session?.token]);
+
+  const handleCloseRoomAction = useCallback(() => {
+    void handleHostAction('close');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room?.roomCode, session?.isHost, session?.token]);
 
   const canHostStart = Boolean(
     room &&
@@ -329,7 +343,10 @@ export default function ColorHuntRoomPage() {
         className={`relative z-10 flex-1 w-full pb-8 ${
           isMobileMode
             ? 'max-w-md'
-            : room?.status === 'comparison'
+            : room &&
+              (room.status === 'comparison' ||
+                room.status === 'voting' ||
+                room.status === 'results')
             ? 'max-w-5xl'
             : 'max-w-3xl'
         }`}
@@ -379,17 +396,22 @@ export default function ColorHuntRoomPage() {
               Back to Color Hunt
             </Link>
           </div>
-        ) : room.status === 'comparison' ? (
-          /* ───── COMPARISON GALLERY (CH.6) ───── */
+        ) : room.status === 'comparison' ||
+          room.status === 'voting' ||
+          room.status === 'results' ? (
+          /* ───── COMPARISON / VOTING / RESULTS GALLERY ───── */
           session && layout ? (
             <ColorHuntGallery
               roomCode={room.roomCode}
               sessionToken={session.token}
+              currentPlayerId={currentPlayer?.id ?? session.playerId}
               layoutName={layout.name}
+              roomStatus={room.status}
+              votingEnabled={room.votingEnabled}
               isHost={session.isHost}
-              onCloseRoom={() => {
-                void handleHostAction('close');
-              }}
+              onStartVoting={handleStartVotingAction}
+              onRoomUpdate={handleRoomUpdate}
+              onCloseRoom={handleCloseRoomAction}
             />
           ) : (
             <div className="bg-[#3D2314] text-[#FFE8D1] border-4 border-[#3D2314] rounded-sm shadow-[8px_8px_0_0_#D97732] p-6 sm:p-8 text-center flex flex-col items-center gap-3">

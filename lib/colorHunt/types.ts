@@ -6,7 +6,13 @@
 import type { LayoutId } from '@/lib/layouts';
 
 export type ColorAssignmentMode = 'manual' | 'random';
-export type GameRoomStatus = 'lobby' | 'in_game' | 'comparison' | 'closed';
+export type GameRoomStatus =
+  | 'lobby'
+  | 'in_game'
+  | 'comparison'
+  | 'voting'
+  | 'results'
+  | 'closed';
 
 export interface HuntColor {
   id: string;
@@ -39,6 +45,7 @@ export interface CreateRoomInput {
   maxPlayers: number;
   colorAssignmentMode: ColorAssignmentMode;
   allowDuplicateColors: boolean;
+  votingEnabled: boolean;
 }
 
 export interface GamePlayerPublic {
@@ -49,6 +56,7 @@ export interface GamePlayerPublic {
   isReady: boolean;
   captureProgress: number;
   hasSubmitted: boolean;
+  hasVoted?: boolean;
 }
 
 export interface ComparisonSubmission {
@@ -58,6 +66,17 @@ export interface ComparisonSubmission {
   assignedColor: string | null;
   imageDataUrl: string;
   submittedAt: string;
+  voteCount?: number;
+  isWinner?: boolean;
+}
+
+export interface VotingSummary {
+  totalEligibleVoters: number;
+  votesCast: number;
+  viewerHasVoted: boolean;
+  viewerTargetPlayerId: string | null;
+  winnerPlayerIds: string[];
+  isTie: boolean;
 }
 
 export interface GameRoomPublic {
@@ -67,6 +86,7 @@ export interface GameRoomPublic {
   maxPlayers: number;
   colorAssignmentMode: ColorAssignmentMode;
   allowDuplicateColors: boolean;
+  votingEnabled: boolean;
   status: GameRoomStatus;
   createdAt: string;
   expiresAt: string;
@@ -105,4 +125,15 @@ export function isValidRoomCodeFormat(code: string): boolean {
 
 export function sanitizeDisplayName(raw: string): string {
   return raw.trim().replace(/\s+/g, ' ').slice(0, 24);
+}
+
+/**
+ * Resolves an assigned color ID strictly from HUNT_COLORS.
+ * Never trusts arbitrary CSS color values from client input.
+ */
+export function getHuntColorById(
+  colorId: string | null | undefined
+): HuntColor | null {
+  if (!colorId) return null;
+  return HUNT_COLORS.find((c) => c.id === colorId) ?? null;
 }

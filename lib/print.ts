@@ -50,9 +50,17 @@ function loadImage(src: string, index: number): Promise<HTMLImageElement> {
   });
 }
 
+export interface ComposeLayoutOptions {
+  /** Optional validated hex border color (used by Color Hunt player assignments) */
+  borderColorHex?: string;
+}
+
+const SAFE_HEX_PATTERN = /^#[0-9A-Fa-f]{6}$/;
+
 async function composeLayoutCanvas(
   images: string[],
-  layoutId: string
+  layoutId: string,
+  options?: ComposeLayoutOptions
 ): Promise<HTMLCanvasElement> {
   if (!images || images.length === 0) {
     throw new Error('No images provided to compose.');
@@ -80,12 +88,37 @@ async function composeLayoutCanvas(
     throw new Error('Canvas context failed');
   }
 
+  const customBorder =
+    options?.borderColorHex && SAFE_HEX_PATTERN.test(options.borderColorHex)
+      ? options.borderColorHex
+      : null;
+
   // 1. Background (parchment)
   ctx.fillStyle = backgroundColor;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  // Decorative outer border for photo strips
-  if (layout.type === 'strip' && borderColor) {
+  // Outer border: player assigned color when provided (Color Hunt), or strip border
+  if (customBorder) {
+    const outerStroke = 20;
+    ctx.strokeStyle = customBorder;
+    ctx.lineWidth = outerStroke;
+    ctx.strokeRect(
+      outerStroke / 2,
+      outerStroke / 2,
+      canvas.width - outerStroke,
+      canvas.height - outerStroke
+    );
+    // Subtle dark inner/outer hairline keeps light colors visible and crisp
+    ctx.strokeStyle = 'rgba(61, 35, 20, 0.35)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(1.5, 1.5, canvas.width - 3, canvas.height - 3);
+    ctx.strokeRect(
+      outerStroke,
+      outerStroke,
+      canvas.width - outerStroke * 2,
+      canvas.height - outerStroke * 2
+    );
+  } else if (layout.type === 'strip' && borderColor) {
     ctx.strokeStyle = borderColor;
     ctx.lineWidth = 8;
     ctx.strokeRect(4, 4, canvas.width - 8, canvas.height - 8);
@@ -103,13 +136,16 @@ async function composeLayoutCanvas(
     const x = padding + col * (photoWidth + spacing);
     const y = padding + row * (photoHeight + spacing);
 
-    if (slotBorderWidth && borderColor) {
-      ctx.fillStyle = borderColor;
+    const activeSlotColor = customBorder ?? borderColor;
+    const activeSlotWidth = customBorder ? 4 : slotBorderWidth;
+
+    if (activeSlotWidth && activeSlotColor) {
+      ctx.fillStyle = activeSlotColor;
       ctx.fillRect(
-        x - slotBorderWidth,
-        y - slotBorderWidth,
-        photoWidth + slotBorderWidth * 2,
-        photoHeight + slotBorderWidth * 2
+        x - activeSlotWidth,
+        y - activeSlotWidth,
+        photoWidth + activeSlotWidth * 2,
+        photoHeight + activeSlotWidth * 2
       );
     }
 
@@ -142,9 +178,10 @@ async function composeLayoutCanvas(
  */
 export const generatePrintImage = async (
   images: string[],
-  layoutId: string
+  layoutId: string,
+  options?: ComposeLayoutOptions
 ): Promise<string> => {
-  const canvas = await composeLayoutCanvas(images, layoutId);
+  const canvas = await composeLayoutCanvas(images, layoutId, options);
   return canvas.toDataURL('image/png', 1.0);
 };
 
@@ -187,9 +224,10 @@ const SUBMISSION_HARD_LIMIT_BYTES = 2.8 * 1024 * 1024; // Safety cap well below 
  */
 export const generateSubmissionBlob = async (
   images: string[],
-  layoutId: string
+  layoutId: string,
+  options?: ComposeLayoutOptions
 ): Promise<Blob> => {
-  const fullCanvas = await composeLayoutCanvas(images, layoutId);
+  const fullCanvas = await composeLayoutCanvas(images, layoutId, options);
   const attempts: Array<{ maxEdge: number; quality: number }> = [
     { maxEdge: 1440, quality: 0.84 },
     { maxEdge: 1280, quality: 0.74 },

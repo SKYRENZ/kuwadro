@@ -9,6 +9,15 @@ import React, {
 } from 'react';
 import { startCameraStream, captureFrame, stopCameraStream } from '@/lib/camera';
 import { generateSubmissionBlob } from '@/lib/print';
+import {
+  isOriginalOrder,
+  orderedSources,
+  replacePhotoKeepingCaptureOrder,
+  restoreOriginalOrder,
+  swapPhotos,
+  type ArrangedPhoto,
+} from '@/lib/photoOrder';
+import PhotoArrangement from '@/components/PhotoArrangement';
 import type { LayoutConfig } from '@/lib/layouts';
 import type {
   GamePlayerPublic,
@@ -33,6 +42,26 @@ interface ColorHuntCaptureProps {
   color: HuntColor | null;
   onProgressChange: (filledCount: number) => void;
   onSubmitted: (room: GameRoomPublic) => void;
+}
+
+type CameraState =
+  | 'IDLE'
+  | 'INITIALIZING'
+  | 'READY'
+  | 'CAPTURING'
+  | 'ERROR'
+  | 'STOPPED';
+
+function isVideoFrameReady(
+  video: HTMLVideoElement | null,
+  stream: MediaStream | null
+): boolean {
+  if (!video || !stream) return false;
+  const track = stream.getVideoTracks()[0];
+  if (!track || track.readyState !== 'live') return false;
+  if (video.paused || video.ended) return false;
+  if (video.readyState < 2) return false; // HAVE_CURRENT_DATA
+  return video.videoWidth > 0 && video.videoHeight > 0;
 }
 
 const timerListeners = new Set<() => void>();
@@ -66,19 +95,24 @@ export default function ColorHuntCapture({
   const flashTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isMountedRef = useRef(true);
 
-  const [slots, setSlots] = useState<(string | null)[]>(() =>
+  const [slots, setSlots] = useState<(ArrangedPhoto | null)[]>(() =>
     Array.from({ length: layout.count }, () => null)
   );
+  const [originalPhotoIds, setOriginalPhotoIds] = useState<string[]>([]);
+  const [isArranging, setIsArranging] = useState(false);
+  const [arrangementLocked, setArrangementLocked] = useState(false);
   const [pendingPhoto, setPendingPhoto] = useState<string | null>(null);
   const [retakeSlotIndex, setRetakeSlotIndex] = useState<number | null>(null);
 
-  const [hasPermission, setHasPermission] = useState<boolean | null>(null);
+  const [cameraState, setCameraState] = useState<CameraState>('IDLE');
+  const [cameraRetryKey, setCameraRetryKey] = useState(0);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [captureError, setCaptureError] = useState<string | null>(null);
   const [countdown, setCountdown] = useState<number | null>(null);
   const [isFlashing, setIsFlashing] = useState(false);
   const [confirmingSubmit, setConfirmingSubmit] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const isCameraReady = cameraState === 'READY';
 
   const timerSeconds = useSyncExternalStore<CaptureTimerSeconds>(
     subscribeTimer,
@@ -126,11 +160,29 @@ export default function ColorHuntCapture({
     };
   }, [clearTimers]);
 
-  // Reuse Photo Booth camera lifecycle utilities
+  // Explicit camera readiness lifecycle: IDLE -> INITIALIZING -> READY -> STOPPED/ERROR
   useEffect(() => {
     let cancelled = false;
+    const videoEl = videoRef.current;
+
+    const markReadyIfUsable = () => {
+      if (cancelled || !isMountedRef.current) return;
+      if (isVideoFrameReady(videoRef.current, streamRef.current)) {
+        setCameraState('READY');
+        setCameraError(null);
+      }
+    };
+
+    const detachVideoListeners = (el: HTMLVideoElement | null) => {
+      if (!el) return;
+      el.removeEventListener('loadedmetadata', markReadyIfUsable);
+      el.removeEventListener('loadeddata', markReadyIfUsable);
+      el.removeEventListener('canplay', markReadyIfUsable);
+      el.removeEventListener('playing', markReadyIfUsable);
+    };
 
     const releaseStream = () => {
+      detachVideoListeners(videoRef.current ?? videoEl);
       if (streamRef.current) {
         stopCameraStream(streamRef.current);
         streamRef.current = null;
@@ -141,16 +193,31 @@ export default function ColorHuntCapture({
     };
 
     const init = async () => {
+      if (!videoRef.current) return;
+      setCameraState('INITIALIZING');
+      setCameraError(null);
+
       try {
-        if (!videoRef.current) return;
         const stream = await startCameraStream(videoRef.current);
         if (cancelled) {
           stopCameraStream(stream);
           return;
         }
         streamRef.current = stream;
-        setHasPermission(true);
-        setCameraError(null);
+
+        const el = videoRef.current;
+        if (el) {
+          el.addEventListener('loadedmetadata', markReadyIfUsable);
+          el.addEventListener('loadeddata', markReadyIfUsable);
+          el.addEventListener('canplay', markReadyIfUsable);
+          el.addEventListener('playing', markReadyIfUsable);
+
+          // Explicitly ensure playback starts before declaring READY
+          await el.play().catch(() => {
+            // Some browsers auto-start on srcObject; readiness listeners confirm
+          });
+          markReadyIfUsable();
+        }
 
         const [videoTrack] = stream.getVideoTracks();
         if (videoTrack) {
@@ -158,53 +225,68 @@ export default function ColorHuntCapture({
             if (cancelled || !isMountedRef.current) return;
             clearTimers();
             setCountdown(null);
-            setHasPermission(false);
+            setIsFlashing(false);
+            setCameraState('ERROR');
             setCameraError(
-              'Camera disconnected. Reconnect your camera and refresh.'
+              'Camera disconnected. Reconnect your camera and tap Retry Camera.'
             );
           };
         }
       } catch (err) {
         if (cancelled) return;
         console.error('Color Hunt camera error:', err);
-        setHasPermission(false);
+        setCameraState('ERROR');
         const name = err instanceof DOMException ? err.name : '';
         if (name === 'NotReadableError' || name === 'TrackStartError') {
           setCameraError(
-            'Could not start camera. Close any other tab or app using it.'
+            'Could not start camera. Close any other tab or app using it, then retry.'
           );
         } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
           setCameraError('No camera was found on this device.');
         } else {
           setCameraError(
-            'Allow camera permission in your browser settings and refresh.'
+            'Allow camera permission in your browser settings, then tap Retry Camera.'
           );
         }
       }
     };
 
+    let initTimer: ReturnType<typeof setTimeout> | null = null;
     if (showCamera) {
-      init();
+      initTimer = setTimeout(() => {
+        if (!cancelled) void init();
+      }, 0);
     } else {
       clearTimers();
       releaseStream();
+      initTimer = setTimeout(() => {
+        if (!cancelled) setCameraState('STOPPED');
+      }, 0);
     }
 
     return () => {
       cancelled = true;
+      if (initTimer !== null) clearTimeout(initTimer);
       releaseStream();
     };
-  }, [showCamera, clearTimers]);
+  }, [showCamera, cameraRetryKey, clearTimers]);
 
   const doCapture = useCallback(() => {
-    if (!isMountedRef.current || !videoRef.current) return;
+    if (!isMountedRef.current) return;
+    if (!isVideoFrameReady(videoRef.current, streamRef.current)) {
+      resetFlash();
+      setCountdown(null);
+      setCaptureError('Camera is not ready yet. Please wait for the preview.');
+      return;
+    }
+
     try {
       setCaptureError(null);
+      setCameraState('CAPTURING');
       resetFlash();
       setIsFlashing(true);
 
-      // Temporary photo stays strictly client-side until accepted
-      const dataUrl = captureFrame(videoRef.current);
+      const dataUrl = captureFrame(videoRef.current!);
       if (flashTimeoutRef.current !== null) clearTimeout(flashTimeoutRef.current);
       flashTimeoutRef.current = setTimeout(() => {
         flashTimeoutRef.current = null;
@@ -216,6 +298,9 @@ export default function ColorHuntCapture({
     } catch (err) {
       console.error('Color Hunt capture failed:', err);
       resetFlash();
+      setCameraState(
+        isVideoFrameReady(videoRef.current, streamRef.current) ? 'READY' : 'ERROR'
+      );
       setCaptureError('Failed to capture photo. Please try again.');
     }
   }, [resetFlash]);
@@ -224,7 +309,8 @@ export default function ColorHuntCapture({
     if (
       countdownIntervalRef.current !== null ||
       pendingPhoto !== null ||
-      hasPermission !== true
+      cameraState !== 'READY' ||
+      !isVideoFrameReady(videoRef.current, streamRef.current)
     ) {
       return;
     }
@@ -244,6 +330,16 @@ export default function ColorHuntCapture({
         }
         return;
       }
+      if (!isVideoFrameReady(videoRef.current, streamRef.current)) {
+        if (countdownIntervalRef.current !== null) {
+          clearInterval(countdownIntervalRef.current);
+          countdownIntervalRef.current = null;
+        }
+        setCountdown(null);
+        setCameraState('ERROR');
+        setCameraError('Camera became unavailable during countdown. Tap Retry Camera.');
+        return;
+      }
       count -= 1;
       if (count <= 0) {
         if (countdownIntervalRef.current !== null) {
@@ -256,7 +352,7 @@ export default function ColorHuntCapture({
         setCountdown(count);
       }
     }, 1000);
-  }, [doCapture, hasPermission, pendingPhoto, timerSeconds]);
+  }, [cameraState, doCapture, pendingPhoto, timerSeconds]);
 
   const handleCancelCountdown = () => {
     clearTimers();
@@ -265,16 +361,20 @@ export default function ColorHuntCapture({
   };
 
   const handleAcceptPhoto = () => {
-    if (!pendingPhoto || targetSlotIndex < 0) return;
+    if (!pendingPhoto || targetSlotIndex < 0 || isSubmitting || arrangementLocked) return;
+    const result = replacePhotoKeepingCaptureOrder(
+      slots,
+      originalPhotoIds,
+      targetSlotIndex,
+      pendingPhoto
+    );
+    if (!result) return;
     resetFlash();
-    const nextSlots = [...slots];
-    nextSlots[targetSlotIndex] = pendingPhoto;
-    setSlots(nextSlots);
+    setSlots(result.photos);
+    setOriginalPhotoIds(result.originalIds);
     setPendingPhoto(null);
     setRetakeSlotIndex(null);
-
-    const nextFilled = nextSlots.filter(Boolean).length;
-    onProgressChange(nextFilled);
+    onProgressChange(result.photos.filter(Boolean).length);
   };
 
   const handleDiscardPhoto = () => {
@@ -284,9 +384,12 @@ export default function ColorHuntCapture({
   };
 
   const handleStartSlotRetake = (index: number) => {
+    if (isSubmitting || arrangementLocked || isArranging) return;
+    if (!Number.isInteger(index) || index < 0 || index >= slots.length) return;
     resetFlash();
     setCaptureError(null);
     setPendingPhoto(null);
+    setConfirmingSubmit(false);
     setRetakeSlotIndex(index);
   };
 
@@ -303,8 +406,9 @@ export default function ColorHuntCapture({
   };
 
   const handleConfirmSubmit = async () => {
-    const completed = slots.filter((s): s is string => Boolean(s));
-    if (completed.length !== layout.count) {
+    if (isArranging || arrangementLocked) return;
+    const completed = orderedSources(slots);
+    if (!completed || completed.length !== layout.count) {
       setCaptureError('Please fill every photo slot before submitting.');
       setConfirmingSubmit(false);
       return;
@@ -313,7 +417,9 @@ export default function ColorHuntCapture({
     setIsSubmitting(true);
     setCaptureError(null);
     try {
-      const blob = await generateSubmissionBlob(completed, layout.id);
+      const blob = await generateSubmissionBlob(completed, layout.id, {
+        borderColorHex: color?.hex,
+      });
       const ext = blob.type === 'image/webp' ? 'webp' : 'jpg';
       const formData = new FormData();
       formData.append('file', blob, `color-hunt-${layout.id}.${ext}`);
@@ -342,6 +448,7 @@ export default function ColorHuntCapture({
       }
 
       setConfirmingSubmit(false);
+      setArrangementLocked(true);
       onSubmitted(data.room);
     } catch (err: unknown) {
       console.error('Color Hunt submit error:', err);
@@ -420,7 +527,10 @@ export default function ColorHuntCapture({
             </span>
           </div>
 
-          <div className="w-full max-w-lg aspect-[4/3] bg-[#2D1B11] border-4 border-[#FFE8D1] overflow-hidden rounded-sm">
+          <div
+            className="w-full max-w-lg aspect-[4/3] bg-[#2D1B11] border-[6px] overflow-hidden rounded-sm ring-2 ring-[#3D2314]/50"
+            style={{ borderColor: color?.hex ?? '#FFE8D1' }}
+          >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={pendingPhoto}
@@ -468,18 +578,18 @@ export default function ColorHuntCapture({
                   isVerticalStrip ? 'max-w-[110px] mx-auto' : ''
                 }`}
               >
-                {slots.map((src, i) => (
+                    {slots.map((slot, i) => (
                   <div
-                    key={i}
+                    key={slot?.id ?? `empty-${i}`}
                     className={`relative aspect-[4/3] overflow-hidden border ${
                       i === targetSlotIndex
                         ? 'border-[#D97732] ring-2 ring-[#D97732]'
                         : 'border-[#FFE8D1]/25'
                     } bg-[#EFE6D5]/10`}
                   >
-                    {src && (
+                    {slot && (
                       // eslint-disable-next-line @next/next/no-img-element
-                      <img src={src} alt={`Slot ${i + 1}`} className="w-full h-full object-cover" />
+                      <img src={slot.src} alt={`Slot ${i + 1}`} className="w-full h-full object-cover" />
                     )}
                     <span className="absolute top-0.5 left-0.5 w-4 h-4 bg-[#3D2314]/90 text-[#FFE8D1] text-[8px] font-black flex items-center justify-center rounded-full">
                       {i + 1}
@@ -520,14 +630,37 @@ export default function ColorHuntCapture({
                 playsInline
                 muted
                 className={`w-full h-full object-cover transform -scale-x-100 ${
-                  hasPermission === false ? 'hidden' : 'block'
+                  cameraState === 'ERROR' ? 'hidden' : 'block'
                 }`}
               />
 
-              {hasPermission === false && (
-                <div className="p-6 text-center text-[#FFE8D1] flex flex-col items-center gap-2">
+              {(cameraState === 'IDLE' || cameraState === 'INITIALIZING') && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="absolute inset-0 z-20 bg-[#2D1B11]/85 flex flex-col items-center justify-center gap-2 text-[#FFE8D1]"
+                >
+                  <span className="w-6 h-6 rounded-full border-2 border-[#D97732] border-t-transparent animate-spin" aria-hidden="true" />
+                  <span className="text-xs sm:text-sm font-black uppercase tracking-wider">
+                    Starting camera...
+                  </span>
+                </div>
+              )}
+
+              {cameraState === 'ERROR' && (
+                <div className="p-6 text-center text-[#FFE8D1] flex flex-col items-center gap-3">
                   <p className="font-bold text-base">Camera unavailable</p>
                   <p className="text-xs text-[#FFE8D1]/70 max-w-xs">{cameraError}</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCameraError(null);
+                      setCameraRetryKey((k) => k + 1);
+                    }}
+                    className="min-h-[42px] px-4 py-2 bg-[#D97732] text-[#FFE8D1] border-2 border-[#FFE8D1] rounded-sm text-xs font-black uppercase tracking-wider cursor-pointer"
+                  >
+                    Retry Camera
+                  </button>
                 </div>
               )}
 
@@ -580,11 +713,11 @@ export default function ColorHuntCapture({
                       isVerticalStrip ? 'w-[34px]' : 'w-[56px]'
                     }`}
                   >
-                    {slots.map((src, i) => (
+                    {slots.map((slot, i) => (
                       <div
-                        key={i}
+                        key={slot?.id ?? `empty-${i}`}
                         className={`aspect-[4/3] ${
-                          src
+                          slot
                             ? 'bg-[#D97732]'
                             : i === targetSlotIndex
                             ? 'bg-[#FFE8D1] animate-pulse border border-[#D97732]'
@@ -595,12 +728,18 @@ export default function ColorHuntCapture({
                   </div>
                 </div>
 
-                {/* Shutter button */}
+                {/* Shutter button — enabled only when camera is actively streaming */}
                 <button
                   type="button"
                   onClick={handleCapture}
-                  disabled={countdown !== null || hasPermission !== true}
-                  aria-label="Capture photo for review"
+                  disabled={countdown !== null || !isCameraReady}
+                  aria-label={
+                    !isCameraReady
+                      ? cameraState === 'ERROR'
+                        ? 'Camera unavailable'
+                        : 'Starting camera'
+                      : 'Capture photo for review'
+                  }
                   className="group cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed rounded-full"
                 >
                   <div className="w-[68px] h-[68px] rounded-full bg-[#2D1B11] border-[5px] border-[#FFE8D1] shadow-[3px_3px_0_0_#D97732] flex items-center justify-center group-active:scale-95 transition-transform">
@@ -625,46 +764,53 @@ export default function ColorHuntCapture({
           </div>
         </div>
       ) : (
-        /* ───── STATE 3: COMPLETED LAYOUT (INDIVIDUAL SLOT RETAKE + CH.5 SUBMIT PLACEHOLDER) ───── */
+        /* ───── STATE 3: COMPLETED LAYOUT (ARRANGE + SLOT RETAKE + SUBMIT) ───── */
         <div className="bg-[#3D2314] text-[#FFE8D1] border-4 border-[#3D2314] rounded-sm shadow-[6px_6px_0_0_#D97732] p-4 sm:p-6 flex flex-col items-center gap-4">
           <div className="text-center">
             <span className="inline-block px-2.5 py-0.5 mb-1.5 text-[10px] font-black uppercase tracking-[0.2em] bg-[#16A34A] text-white border border-[#FFE8D1] rounded-sm">
               Layout Complete · {layout.count}/{layout.count}
             </span>
-            <p className="text-xs text-[#FFE8D1]/75 font-serif italic">
-              Review your shots below. Tap Retake on any slot to replace just that photo.
+            <h2 className="text-sm sm:text-base font-black uppercase tracking-[0.14em]">
+              {layout.count > 1 ? 'Arrange Your Photos' : 'Review Your Photo'}
+            </h2>
+            <p className="text-xs text-[#FFE8D1]/75 font-serif italic mt-1">
+              {layout.count > 1
+                ? 'Drag, or select two positions, to rearrange. Retake replaces only that photo.'
+                : 'Tap Retake to replace this photo before you submit.'}
             </p>
           </div>
 
           <div
-            className={`w-full mx-auto bg-[#FFE8D1] p-2.5 sm:p-3.5 rounded-[2px] border-2 border-[#3D2314] ${
-              isVerticalStrip
-                ? 'max-w-[260px]'
+            className={`w-full mx-auto bg-[#FFE8D1] p-2.5 sm:p-3.5 rounded-[2px] border-[8px] ring-2 ring-[#3D2314]/40 ${
+              layout.type === 'strip' && layout.orientation === 'portrait'
+                ? 'max-w-[280px]'
                 : layout.type === 'strip'
                 ? 'max-w-full'
                 : 'max-w-lg'
             }`}
+            style={{ borderColor: color?.hex ?? '#3D2314' }}
           >
-            <div className={`grid gap-2 p-2 bg-[#3D2314] ${layout.preview.gridClass}`}>
-              {slots.map((src, i) => (
-                <div key={i} className="relative aspect-[4/3] overflow-hidden bg-[#2D1B11]">
-                  {src && (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img src={src} alt={`Shot ${i + 1}`} className="w-full h-full object-cover" />
-                  )}
-                  <span className="absolute top-1 left-1 w-5 h-5 bg-[#3D2314]/90 text-[#FFE8D1] text-[10px] font-black flex items-center justify-center rounded-full border border-[#FFE8D1]/40">
-                    {i + 1}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => handleStartSlotRetake(i)}
-                    className="absolute bottom-1 right-1 px-2 py-1 bg-[#3D2314]/90 hover:bg-[#D97732] text-[#FFE8D1] text-[9px] font-black uppercase tracking-wider rounded-sm border border-[#FFE8D1]/60 cursor-pointer"
-                  >
-                    Retake
-                  </button>
-                </div>
-              ))}
-            </div>
+            <PhotoArrangement
+              layout={layout}
+              photos={slots.filter((slot): slot is ArrangedPhoto => slot !== null)}
+              variant="hunt"
+              accentHex={color?.hex}
+              disabled={isSubmitting || arrangementLocked}
+              orderChanged={!isOriginalOrder(slots, originalPhotoIds)}
+              onSwap={(fromIndex, toIndex) => {
+                if (isSubmitting || arrangementLocked) return;
+                setSlots((prev) => {
+                  if (!prev[fromIndex] || !prev[toIndex]) return prev;
+                  return swapPhotos(prev, fromIndex, toIndex);
+                });
+              }}
+              onReset={() => {
+                if (isSubmitting || arrangementLocked) return;
+                setSlots((prev) => restoreOriginalOrder(prev, originalPhotoIds));
+              }}
+              onDragActiveChange={setIsArranging}
+              onRetake={handleStartSlotRetake}
+            />
           </div>
 
           {confirmingSubmit ? (
@@ -686,7 +832,7 @@ export default function ColorHuntCapture({
                 </button>
                 <button
                   type="button"
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || isArranging}
                   onClick={handleConfirmSubmit}
                   className="min-h-[44px] px-4 py-2 bg-[#16A34A] hover:bg-[#15803D] text-white border-2 border-[#FFE8D1] rounded-sm text-xs font-black uppercase cursor-pointer disabled:opacity-50"
                 >
@@ -697,8 +843,11 @@ export default function ColorHuntCapture({
           ) : (
             <button
               type="button"
-              onClick={() => setConfirmingSubmit(true)}
-              className="w-full max-w-sm min-h-[50px] px-6 py-3 bg-[#16A34A] hover:bg-[#15803D] text-white border-2 border-[#FFE8D1] rounded-sm font-black text-sm uppercase tracking-widest shadow-[4px_4px_0_0_#FFE8D1] hover:translate-x-[2px] hover:translate-y-[2px] hover:shadow-[2px_2px_0_0_#FFE8D1] active:translate-x-[4px] active:translate-y-[4px] active:shadow-none transition-all cursor-pointer"
+              disabled={isArranging || arrangementLocked}
+              onClick={() => {
+                if (!isArranging) setConfirmingSubmit(true);
+              }}
+              className="w-full max-w-sm min-h-[50px] px-6 py-3 bg-[#16A34A] hover:bg-[#15803D] text-white border-2 border-[#FFE8D1] rounded-sm font-black text-sm uppercase tracking-widest shadow-[4px_4px_0_0_#FFE8D1] hover:translate-x-[2px] hover:translate-y-[2px] hover:shadow-[2px_2px_0_0_#FFE8D1] active:translate-x-[4px] active:translate-y-[4px] active:shadow-none transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               Submit Completed Layout
             </button>

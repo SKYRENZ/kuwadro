@@ -25,6 +25,7 @@ import {
   normalizeRoomCode,
   ROOM_EXPIRATION_HOURS,
   sanitizeDisplayName,
+  type VotingSummary,
 } from '@/lib/colorHunt/types';
 import {
   COLOR_HUNT_STORAGE_BUCKET,
@@ -43,6 +44,14 @@ interface StoredSubmission {
   submittedAt: string;
 }
 
+interface StoredVote {
+  id: string;
+  roomId: string;
+  voterPlayerId: string;
+  targetPlayerId: string;
+  createdAt: string;
+}
+
 interface StoredRoom {
   id: string;
   roomCode: string;
@@ -51,11 +60,13 @@ interface StoredRoom {
   maxPlayers: number;
   colorAssignmentMode: GameRoomPublic['colorAssignmentMode'];
   allowDuplicateColors: boolean;
+  votingEnabled: boolean;
   status: GameRoomStatus;
   createdAt: string;
   expiresAt: string;
   players: StoredPlayer[];
   submissions: StoredSubmission[];
+  votes: StoredVote[];
 }
 
 interface DbRoomRow {
@@ -66,9 +77,18 @@ interface DbRoomRow {
   max_players: number;
   color_assignment_mode: 'manual' | 'random';
   allow_duplicate_colors: boolean;
+  voting_enabled?: boolean;
   status: GameRoomStatus;
   created_at: string;
   expires_at: string;
+}
+
+interface DbVoteRow {
+  id: string;
+  room_id: string;
+  voter_player_id: string;
+  target_player_id: string;
+  created_at: string;
 }
 
 interface DbPlayerRow {
@@ -170,6 +190,7 @@ function mapDbRoom(room: DbRoomRow, players: DbPlayerRow[]): GameRoomPublic {
     maxPlayers: room.max_players,
     colorAssignmentMode: room.color_assignment_mode,
     allowDuplicateColors: room.allow_duplicate_colors,
+    votingEnabled: Boolean(room.voting_enabled),
     status: room.status,
     createdAt: room.created_at,
     expiresAt: room.expires_at,
@@ -239,6 +260,7 @@ export function validateCreateRoomInput(raw: unknown):
   const colorAssignmentMode =
     body.colorAssignmentMode === 'random' ? 'random' : 'manual';
   const allowDuplicateColors = Boolean(body.allowDuplicateColors);
+  const votingEnabled = Boolean(body.votingEnabled);
 
   if (!allowDuplicateColors && maxPlayers > HUNT_COLORS.length) {
     return {
@@ -257,6 +279,7 @@ export function validateCreateRoomInput(raw: unknown):
       maxPlayers,
       colorAssignmentMode,
       allowDuplicateColors,
+      votingEnabled,
     },
   };
 }
@@ -472,6 +495,7 @@ function memToPublicRoom(room: StoredRoom): GameRoomPublic {
     maxPlayers: room.maxPlayers,
     colorAssignmentMode: room.colorAssignmentMode,
     allowDuplicateColors: room.allowDuplicateColors,
+    votingEnabled: room.votingEnabled,
     status: room.status,
     createdAt: room.createdAt,
     expiresAt: room.expiresAt,
@@ -558,6 +582,7 @@ export async function createColorHuntRoom(input: CreateRoomInput): Promise<{
           max_players: input.maxPlayers,
           color_assignment_mode: input.colorAssignmentMode,
           allow_duplicate_colors: input.allowDuplicateColors,
+          voting_enabled: input.votingEnabled,
           status: 'lobby',
           expires_at: expiresAt.toISOString(),
         })
@@ -641,6 +666,7 @@ export async function createColorHuntRoom(input: CreateRoomInput): Promise<{
     maxPlayers: input.maxPlayers,
     colorAssignmentMode: input.colorAssignmentMode,
     allowDuplicateColors: input.allowDuplicateColors,
+    votingEnabled: input.votingEnabled,
     status: 'lobby',
     createdAt: now.toISOString(),
     expiresAt: expiresAt.toISOString(),
@@ -657,6 +683,7 @@ export async function createColorHuntRoom(input: CreateRoomInput): Promise<{
       },
     ],
     submissions: [],
+    votes: [],
   };
   rooms.set(roomCode, room);
 
@@ -1128,7 +1155,7 @@ export async function leaveRoom(
 export async function runHostAction(
   rawCode: string,
   hostToken: string,
-  action: 'start' | 'remove' | 'close',
+  action: 'start' | 'remove' | 'close' | 'start_voting',
   targetPlayerId?: string
 ): Promise<ActionResult<{ room: GameRoomPublic }>> {
   const supabase = getSupabaseAdmin();
@@ -1146,6 +1173,25 @@ export async function runHostAction(
       await supabase.from('color_hunt_submissions').delete().eq('room_id', room.id);
       await supabase.from('color_hunt_rooms').update({ status: 'closed' }).eq('id', room.id);
       return { ok: true, room: mapDbRoom({ ...room, status: 'closed' }, players) };
+    }
+
+    if (action === 'start_voting') {
+      if (!room.voting_enabled) {
+        return { ok: false, status: 400, code: 'VOTING_DISABLED', error: 'Voting is not enabled for this room.' };
+      }
+      if (room.status !== 'comparison') {
+        return { ok: false, status: 409, code: 'INVALID_STAGE', error: 'Voting can only start from the comparison gallery.' };
+      }
+      const { error } = await supabase
+        .from('color_hunt_rooms')
+        .update({ status: 'voting' })
+        .eq('id', room.id)
+        .eq('status', 'comparison');
+      if (error) {
+        console.error('[ColorHunt] Failed to start voting:', { dbCode: error.code, message: error.message });
+        return { ok: false, status: 500, code: 'START_VOTING_FAILED', error: 'Unable to start voting right now.' };
+      }
+      return { ok: true, room: mapDbRoom({ ...room, status: 'voting' }, players) };
     }
 
     if (room.status !== 'lobby') {
@@ -1191,6 +1237,17 @@ export async function runHostAction(
   if (action === 'close') {
     room.status = 'closed';
     room.submissions = [];
+    room.votes = [];
+    return { ok: true, room: memToPublicRoom(room) };
+  }
+  if (action === 'start_voting') {
+    if (!room.votingEnabled) {
+      return { ok: false, status: 400, code: 'VOTING_DISABLED', error: 'Voting is not enabled for this room.' };
+    }
+    if (room.status !== 'comparison') {
+      return { ok: false, status: 409, code: 'INVALID_STAGE', error: 'Voting can only start from the comparison gallery.' };
+    }
+    room.status = 'voting';
     return { ok: true, room: memToPublicRoom(room) };
   }
   if (room.status !== 'lobby') {
@@ -1381,12 +1438,179 @@ export async function submitPlayerEntry(
   return { ok: true, room: memToPublicRoom(room), submittedAt };
 }
 
+function buildVotingSummary(
+  status: GameRoomStatus,
+  eligibleVotersCount: number,
+  votes: ReadonlyArray<{ voterPlayerId: string; targetPlayerId: string }>,
+  viewerPlayerId: string
+): VotingSummary {
+  const viewerVote = votes.find((v) => v.voterPlayerId === viewerPlayerId);
+  let winnerPlayerIds: string[] = [];
+  let isTie = false;
+
+  if (status === 'results' && votes.length > 0) {
+    const counts = new Map<string, number>();
+    for (const v of votes) {
+      counts.set(v.targetPlayerId, (counts.get(v.targetPlayerId) ?? 0) + 1);
+    }
+    const maxVotes = Math.max(...counts.values());
+    winnerPlayerIds = [...counts.entries()]
+      .filter(([, count]) => count === maxVotes)
+      .map(([id]) => id);
+    isTie = winnerPlayerIds.length > 1;
+  }
+
+  return {
+    totalEligibleVoters: eligibleVotersCount,
+    votesCast: votes.length,
+    viewerHasVoted: Boolean(viewerVote),
+    viewerTargetPlayerId: viewerVote?.targetPlayerId ?? null,
+    winnerPlayerIds,
+    isTie,
+  };
+}
+
+export async function castPlayerVote(
+  rawCode: string,
+  token: string,
+  targetPlayerId: string
+): Promise<ActionResult<{ room: GameRoomPublic; votingSummary: VotingSummary }>> {
+  if (!targetPlayerId) {
+    return { ok: false, status: 400, code: 'INVALID_TARGET', error: 'Please select a player layout to vote for.' };
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const loaded = await dbLoadRoomAndPlayers(supabase, rawCode);
+    if (!loaded.ok) return loaded;
+    const { room, players } = loaded;
+    const voter = dbAuthenticatePlayer(players, token);
+    if (!voter) {
+      return { ok: false, status: 401, code: 'ROOM_ACCESS_DENIED', error: 'Only players in this room can vote.' };
+    }
+    if (!room.voting_enabled) {
+      return { ok: false, status: 400, code: 'VOTING_DISABLED', error: 'Voting is not enabled for this room.' };
+    }
+    if (room.status !== 'voting') {
+      return { ok: false, status: 409, code: 'VOTING_NOT_ACTIVE', error: 'Voting is not currently open.' };
+    }
+    if (!voter.has_submitted) {
+      return { ok: false, status: 403, code: 'SUBMISSION_REQUIRED', error: 'Only players who submitted a layout can vote.' };
+    }
+    if (voter.id === targetPlayerId) {
+      return { ok: false, status: 400, code: 'SELF_VOTE_NOT_ALLOWED', error: 'You cannot vote for your own layout.' };
+    }
+    const target = players.find((p) => p.id === targetPlayerId && p.has_submitted);
+    if (!target) {
+      return { ok: false, status: 404, code: 'INVALID_TARGET', error: 'That player entry is not eligible for voting.' };
+    }
+
+    const { error: insertErr } = await supabase.from('color_hunt_votes').insert({
+      room_id: room.id,
+      voter_player_id: voter.id,
+      target_player_id: targetPlayerId,
+    });
+
+    if (insertErr) {
+      if (insertErr.code === '23505') {
+        return { ok: false, status: 409, code: 'DUPLICATE_VOTE', error: 'You have already submitted your vote.' };
+      }
+      console.error('[ColorHunt] Vote insert error:', { dbCode: insertErr.code, message: insertErr.message });
+      return { ok: false, status: 500, code: 'VOTE_FAILED', error: 'Unable to submit your vote. Please try again.' };
+    }
+
+    const { data: voteRows } = await supabase
+      .from('color_hunt_votes')
+      .select('*')
+      .eq('room_id', room.id);
+
+    const allVotes = ((voteRows ?? []) as DbVoteRow[]).map((v) => ({
+      voterPlayerId: v.voter_player_id,
+      targetPlayerId: v.target_player_id,
+    }));
+    const eligibleVoters = players.filter((p) => p.has_submitted);
+    let nextStatus: GameRoomStatus = room.status;
+
+    if (eligibleVoters.length > 0 && allVotes.length >= eligibleVoters.length) {
+      const { error: resErr } = await supabase
+        .from('color_hunt_rooms')
+        .update({ status: 'results' })
+        .eq('id', room.id)
+        .eq('status', 'voting');
+      if (!resErr) {
+        nextStatus = 'results';
+      } else {
+        console.error('[ColorHunt] Results transition error:', { dbCode: resErr.code, message: resErr.message });
+      }
+    }
+
+    const votingSummary = buildVotingSummary(
+      nextStatus,
+      eligibleVoters.length,
+      allVotes,
+      voter.id
+    );
+
+    return {
+      ok: true,
+      room: mapDbRoom({ ...room, status: nextStatus }, players),
+      votingSummary,
+    };
+  }
+
+  // Memory fallback
+  const lookup = memGetMutableRoom(rawCode);
+  if (!lookup.ok) return lookup;
+  const { room } = lookup;
+  const voter = memAuthenticatePlayer(room, token);
+  if (!voter) {
+    return { ok: false, status: 401, code: 'ROOM_ACCESS_DENIED', error: 'Only players in this room can vote.' };
+  }
+  if (!room.votingEnabled) {
+    return { ok: false, status: 400, code: 'VOTING_DISABLED', error: 'Voting is not enabled for this room.' };
+  }
+  if (room.status !== 'voting') {
+    return { ok: false, status: 409, code: 'VOTING_NOT_ACTIVE', error: 'Voting is not currently open.' };
+  }
+  if (voter.id === targetPlayerId) {
+    return { ok: false, status: 400, code: 'SELF_VOTE_NOT_ALLOWED', error: 'You cannot vote for your own layout.' };
+  }
+  if (room.votes.some((v) => v.voterPlayerId === voter.id)) {
+    return { ok: false, status: 409, code: 'DUPLICATE_VOTE', error: 'You have already submitted your vote.' };
+  }
+  const target = room.players.find((p) => p.id === targetPlayerId && p.hasSubmitted);
+  if (!target) {
+    return { ok: false, status: 404, code: 'INVALID_TARGET', error: 'That player entry is not eligible for voting.' };
+  }
+  room.votes.push({
+    id: crypto.randomUUID(),
+    roomId: room.id,
+    voterPlayerId: voter.id,
+    targetPlayerId,
+    createdAt: new Date().toISOString(),
+  });
+  const eligible = room.players.filter((p) => p.hasSubmitted);
+  if (eligible.length > 0 && room.votes.length >= eligible.length) {
+    room.status = 'results';
+  }
+  return {
+    ok: true,
+    room: memToPublicRoom(room),
+    votingSummary: buildVotingSummary(room.status, eligible.length, room.votes, voter.id),
+  };
+}
+
 export async function getRoomSubmissions(
   rawCode: string,
   token: string
 ): Promise<
-  ActionResult<{ room: GameRoomPublic; submissions: ComparisonSubmission[] }>
+  ActionResult<{
+    room: GameRoomPublic;
+    submissions: ComparisonSubmission[];
+    votingSummary: VotingSummary;
+  }>
 > {
+  const galleryStatuses = new Set<GameRoomStatus>(['comparison', 'voting', 'results']);
   const supabase = getSupabaseAdmin();
   if (supabase) {
     const loaded = await dbLoadRoomAndPlayers(supabase, rawCode);
@@ -1396,7 +1620,7 @@ export async function getRoomSubmissions(
     if (!actor) {
       return { ok: false, status: 401, code: 'ROOM_ACCESS_DENIED', error: 'Only players in this room can view the comparison gallery.' };
     }
-    if (room.status !== 'comparison') {
+    if (!galleryStatuses.has(room.status)) {
       return { ok: false, status: 409, code: 'NOT_READY_FOR_COMPARISON', error: 'Submissions remain private until all active players have finished.' };
     }
 
@@ -1409,6 +1633,46 @@ export async function getRoomSubmissions(
     if (error) {
       console.error('[ColorHunt] Submissions lookup error:', { dbCode: error.code, message: error.message });
       return { ok: false, status: 500, code: 'ROOM_LOOKUP_FAILED', error: 'Unable to load comparison gallery.' };
+    }
+
+    const { data: voteRows } = room.voting_enabled
+      ? await supabase.from('color_hunt_votes').select('*').eq('room_id', room.id)
+      : { data: [] };
+
+    const allVotes = ((voteRows ?? []) as DbVoteRow[]).map((v) => ({
+      voterPlayerId: v.voter_player_id,
+      targetPlayerId: v.target_player_id,
+    }));
+
+    const eligibleCount = players.filter((p) => p.has_submitted).length;
+    let effectiveStatus: GameRoomStatus = room.status;
+    // Self-healing transition if all votes already landed
+    if (
+      room.voting_enabled &&
+      room.status === 'voting' &&
+      eligibleCount > 0 &&
+      allVotes.length >= eligibleCount
+    ) {
+      const { error: resErr } = await supabase
+        .from('color_hunt_rooms')
+        .update({ status: 'results' })
+        .eq('id', room.id)
+        .eq('status', 'voting');
+      if (!resErr) effectiveStatus = 'results';
+    }
+
+    const votingSummary = buildVotingSummary(
+      effectiveStatus,
+      eligibleCount,
+      allVotes,
+      actor.id
+    );
+
+    const voteCounts = new Map<string, number>();
+    if (effectiveStatus === 'results') {
+      for (const v of allVotes) {
+        voteCounts.set(v.targetPlayerId, (voteCounts.get(v.targetPlayerId) ?? 0) + 1);
+      }
     }
 
     const playersById = new Map(players.map((p) => [p.id, p]));
@@ -1427,14 +1691,26 @@ export async function getRoomSubmissions(
           assignedColor: owner?.assigned_color ?? null,
           imageDataUrl: signed?.signedUrl ?? '',
           submittedAt: sub.submitted_at,
+          ...(effectiveStatus === 'results'
+            ? {
+                voteCount: voteCounts.get(sub.player_id) ?? 0,
+                isWinner: votingSummary.winnerPlayerIds.includes(sub.player_id),
+              }
+            : {}),
         };
       })
     );
 
+    const filtered = submissions.filter((s) => Boolean(s.imageDataUrl));
+    if (effectiveStatus === 'results') {
+      filtered.sort((a, b) => (b.voteCount ?? 0) - (a.voteCount ?? 0));
+    }
+
     return {
       ok: true,
-      room: mapDbRoom(room, players),
-      submissions: submissions.filter((s) => Boolean(s.imageDataUrl)),
+      room: mapDbRoom({ ...room, status: effectiveStatus }, players),
+      submissions: filtered,
+      votingSummary,
     };
   }
 
@@ -1445,8 +1721,16 @@ export async function getRoomSubmissions(
   if (!actor) {
     return { ok: false, status: 401, code: 'ROOM_ACCESS_DENIED', error: 'Only players in this room can view the comparison gallery.' };
   }
-  if (room.status !== 'comparison') {
+  if (!galleryStatuses.has(room.status)) {
     return { ok: false, status: 409, code: 'NOT_READY_FOR_COMPARISON', error: 'Submissions remain private until all active players have finished.' };
+  }
+  const eligibleCount = room.players.filter((p) => p.hasSubmitted).length;
+  const votingSummary = buildVotingSummary(room.status, eligibleCount, room.votes, actor.id);
+  const voteCounts = new Map<string, number>();
+  if (room.status === 'results') {
+    for (const v of room.votes) {
+      voteCounts.set(v.targetPlayerId, (voteCounts.get(v.targetPlayerId) ?? 0) + 1);
+    }
   }
   const playersById = new Map(room.players.map((p) => [p.id, p]));
   const submissions: ComparisonSubmission[] = room.submissions.map((sub) => {
@@ -1458,7 +1742,163 @@ export async function getRoomSubmissions(
       assignedColor: owner?.assignedColor ?? null,
       imageDataUrl: sub.imageDataUrl,
       submittedAt: sub.submittedAt,
+      ...(room.status === 'results'
+        ? {
+            voteCount: voteCounts.get(sub.playerId) ?? 0,
+            isWinner: votingSummary.winnerPlayerIds.includes(sub.playerId),
+          }
+        : {}),
     };
   });
-  return { ok: true, room: memToPublicRoom(room), submissions };
+  if (room.status === 'results') {
+    submissions.sort((a, b) => (b.voteCount ?? 0) - (a.voteCount ?? 0));
+  }
+  return { ok: true, room: memToPublicRoom(room), submissions, votingSummary };
+}
+
+/**
+ * Returns raw image bytes for a single completed submission belonging to a room.
+ * Used by the authenticated same-origin image proxy route so downloads and
+ * client-side group collage Canvas rendering remain CORS-safe and private.
+ */
+export async function getSubmissionImageBytes(
+  rawCode: string,
+  token: string,
+  submissionId: string
+): Promise<
+  ActionResult<{ buffer: Buffer; mimeType: string; filenameBase: string }>
+> {
+  const galleryStatuses = new Set<GameRoomStatus>([
+    'comparison',
+    'voting',
+    'results',
+  ]);
+  const supabase = getSupabaseAdmin();
+
+  if (supabase) {
+    const loaded = await dbLoadRoomAndPlayers(supabase, rawCode);
+    if (!loaded.ok) return loaded;
+    const { room, players } = loaded;
+    const actor = dbAuthenticatePlayer(players, token);
+    if (!actor) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'ROOM_ACCESS_DENIED',
+        error: 'Only players in this room can download submissions.',
+      };
+    }
+    if (!galleryStatuses.has(room.status)) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'NOT_READY_FOR_COMPARISON',
+        error: 'Submissions remain private until all active players have finished.',
+      };
+    }
+
+    const { data: sub, error: subErr } = await supabase
+      .from('color_hunt_submissions')
+      .select('*')
+      .eq('id', submissionId)
+      .eq('room_id', room.id)
+      .maybeSingle<DbSubmissionRow>();
+
+    if (subErr || !sub) {
+      return {
+        ok: false,
+        status: 404,
+        code: 'SUBMISSION_NOT_FOUND',
+        error: 'Submission image not found.',
+      };
+    }
+
+    const { data: fileBlob, error: dlErr } = await supabase.storage
+      .from(COLOR_HUNT_STORAGE_BUCKET)
+      .download(sub.image_path);
+
+    if (dlErr || !fileBlob) {
+      console.error('[ColorHunt] Storage download error:', {
+        message: dlErr?.message,
+      });
+      return {
+        ok: false,
+        status: 500,
+        code: 'DOWNLOAD_FAILED',
+        error: 'Unable to retrieve image from storage.',
+      };
+    }
+
+    const owner = players.find((p) => p.id === sub.player_id);
+    const safeName =
+      (owner?.display_name ?? 'player')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'player';
+    const ext =
+      sub.mime_type === 'image/webp'
+        ? 'webp'
+        : sub.mime_type === 'image/jpeg'
+        ? 'jpg'
+        : 'png';
+
+    return {
+      ok: true,
+      buffer: Buffer.from(await fileBlob.arrayBuffer()),
+      mimeType: sub.mime_type || fileBlob.type || 'image/png',
+      filenameBase: `kuwadro-color-hunt-${room.room_code.toLowerCase()}-${safeName}.${ext}`,
+    };
+  }
+
+  // Memory fallback
+  const lookup = memGetMutableRoom(rawCode);
+  if (!lookup.ok) return lookup;
+  const { room } = lookup;
+  const actor = memAuthenticatePlayer(room, token);
+  if (!actor) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'ROOM_ACCESS_DENIED',
+      error: 'Only players in this room can download submissions.',
+    };
+  }
+  if (!galleryStatuses.has(room.status)) {
+    return {
+      ok: false,
+      status: 409,
+      code: 'NOT_READY_FOR_COMPARISON',
+      error: 'Submissions remain private until all active players have finished.',
+    };
+  }
+  const sub = room.submissions.find((s) => s.id === submissionId);
+  if (!sub) {
+    return {
+      ok: false,
+      status: 404,
+      code: 'SUBMISSION_NOT_FOUND',
+      error: 'Submission image not found.',
+    };
+  }
+  const parsed = parseDataUrl(sub.imageDataUrl);
+  if (!parsed) {
+    return {
+      ok: false,
+      status: 500,
+      code: 'INVALID_IMAGE',
+      error: 'Stored image could not be decoded.',
+    };
+  }
+  const owner = room.players.find((p) => p.id === sub.playerId);
+  const safeName =
+    (owner?.displayName ?? 'player')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || 'player';
+  return {
+    ok: true,
+    buffer: parsed.buffer,
+    mimeType: parsed.mimeType,
+    filenameBase: `kuwadro-color-hunt-${room.roomCode.toLowerCase()}-${safeName}.${parsed.ext}`,
+  };
 }

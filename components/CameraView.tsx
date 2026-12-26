@@ -9,6 +9,15 @@ import React, {
 } from 'react';
 import { startCameraStream, captureFrame, stopCameraStream } from '@/lib/camera';
 import { generatePrintImage, downloadImage } from '@/lib/print';
+import {
+  createPhotoId,
+  isOriginalOrder,
+  orderedSources,
+  restoreOriginalOrder,
+  swapPhotos,
+  type ArrangedPhoto,
+} from '@/lib/photoOrder';
+import PhotoArrangement from '@/components/PhotoArrangement';
 import { useInterfaceMode } from '@/components/InterfaceModeProvider';
 import type { LayoutConfig } from '@/lib/layouts';
 import {
@@ -67,7 +76,9 @@ const CameraView = ({ layout }: CameraViewProps) => {
   const [hasPermission, setHasPermission] = useState<boolean | null>(null);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [capturedImages, setCapturedImages] = useState<string[]>([]);
+  const [capturedPhotos, setCapturedPhotos] = useState<ArrangedPhoto[]>([]);
+  const [originalPhotoIds, setOriginalPhotoIds] = useState<string[]>([]);
+  const [isArranging, setIsArranging] = useState(false);
   const [isFlashing, setIsFlashing] = useState(false);
   const [countdown, setCountdown] = useState<number | null>(null);
   const [isAutoRunning, setIsAutoRunning] = useState(false);
@@ -89,7 +100,8 @@ const CameraView = ({ layout }: CameraViewProps) => {
   const { effectiveMode } = useInterfaceMode();
   const isMobileMode = effectiveMode === 'mobile';
 
-  const isComplete = capturedImages.length >= layout.count;
+  const capturedImages = capturedPhotos.map((photo) => photo.src);
+  const isComplete = capturedPhotos.length >= layout.count;
   const isBusy = countdown !== null || isAutoRunning;
 
   useEffect(() => {
@@ -230,8 +242,10 @@ const CameraView = ({ layout }: CameraViewProps) => {
       }, 400);
 
       const dataUrl = captureFrame(videoRef.current);
+      const photo = { id: createPhotoId(), src: dataUrl };
       capturedCountRef.current += 1;
-      setCapturedImages((prev) => [...prev, dataUrl]);
+      setCapturedPhotos((prev) => [...prev, photo]);
+      setOriginalPhotoIds((prev) => [...prev, photo.id]);
       return true;
     } catch (err) {
       console.error('Failed to capture frame:', err);
@@ -330,16 +344,34 @@ const CameraView = ({ layout }: CameraViewProps) => {
     cancelSequence();
     setActionError(null);
     capturedCountRef.current = 0;
-    setCapturedImages([]);
+    setCapturedPhotos([]);
+    setOriginalPhotoIds([]);
+    setIsArranging(false);
+  };
+
+  const handleSwapPhotos = (fromIndex: number, toIndex: number) => {
+    setCapturedPhotos((prev) => {
+      if (!prev[fromIndex] || !prev[toIndex]) return prev;
+      return swapPhotos(prev, fromIndex, toIndex);
+    });
+  };
+
+  const handleResetOrder = () => {
+    setCapturedPhotos((prev) => restoreOriginalOrder(prev, originalPhotoIds));
   };
 
   const handleDownload = async () => {
-    if (capturedImages.length === 0) return;
+    if (isArranging) return;
+    const sources = orderedSources(capturedPhotos);
+    if (!sources) {
+      setActionError('The layout is missing a photo, so it cannot be saved.');
+      return;
+    }
 
     setIsSaving(true);
     setActionError(null);
     try {
-      const compositeUrl = await generatePrintImage(capturedImages, layout.id);
+      const compositeUrl = await generatePrintImage(sources, layout.id);
       downloadImage(compositeUrl, `kuwadro-${layout.id}-${Date.now()}.png`);
     } catch (err) {
       console.error('Failed to generate print:', err);
@@ -350,12 +382,17 @@ const CameraView = ({ layout }: CameraViewProps) => {
   };
 
   const handleShare = async () => {
-    if (capturedImages.length === 0) return;
+    if (isArranging) return;
+    const sources = orderedSources(capturedPhotos);
+    if (!sources) {
+      setActionError('The layout is missing a photo, so it cannot be shared.');
+      return;
+    }
     setIsSharing(true);
     setActionError(null);
 
     try {
-      const compositeUrl = await generatePrintImage(capturedImages, layout.id);
+      const compositeUrl = await generatePrintImage(sources, layout.id);
 
       const uploadRes = await fetch('/api/upload', {
         method: 'POST',
@@ -850,6 +887,14 @@ const CameraView = ({ layout }: CameraViewProps) => {
           }`}
         >
           <div className="w-full bg-[#3D2314] border-4 sm:border-[6px] border-[#3D2314] rounded-sm shadow-[6px_6px_0px_0px_#3D2314] sm:shadow-[12px_12px_0px_0px_#3D2314] overflow-hidden p-3 sm:p-5 flex flex-col items-center gap-4 sm:gap-5">
+            {layout.count > 1 && (
+              <div className="text-center">
+                <h2 className="text-[#FFE8D1] font-black uppercase tracking-[0.16em] text-sm sm:text-base">
+                  Arrange Your Photos
+                </h2>
+              </div>
+            )}
+
             {/* Retro Polaroid / Strip Print Preview (full composition visible) */}
             <div
               className={`w-full mx-auto bg-[#FFE8D1] p-2.5 sm:p-3.5 shadow-2xl rounded-[2px] ${
@@ -862,7 +907,16 @@ const CameraView = ({ layout }: CameraViewProps) => {
                   : 'max-w-lg'
               }`}
             >
-              {renderLayoutOverlay(capturedImages, 'full')}
+              <PhotoArrangement
+                layout={layout}
+                photos={capturedPhotos}
+                variant="booth"
+                disabled={isSaving || isSharing}
+                orderChanged={!isOriginalOrder(capturedPhotos, originalPhotoIds)}
+                onSwap={handleSwapPhotos}
+                onReset={handleResetOrder}
+                onDragActiveChange={setIsArranging}
+              />
               {/* Branding in normal flow so it never clips */}
               <div className="mt-2.5 sm:mt-3 flex justify-between items-end gap-2 px-1">
                 <div className="flex flex-col min-w-0">
@@ -899,7 +953,7 @@ const CameraView = ({ layout }: CameraViewProps) => {
               <button
                 type="button"
                 onClick={handleDownload}
-                disabled={isSaving}
+                disabled={isSaving || isSharing || isArranging}
                 className={`${
                   isMobileMode ? 'w-full' : 'flex-1 sm:flex-none'
                 } min-h-[46px] sm:min-h-[48px] bg-[#FFE8D1] hover:bg-[#f5ddc5] text-[#3D2314] border-2 border-[#3D2314] px-4 sm:px-7 py-2.5 sm:py-3 font-bold uppercase tracking-wider shadow-[4px_4px_0_0_#D97732] hover:translate-x-[2px] hover:translate-y-[2px] hover:shadow-[2px_2px_0_0_#D97732] active:translate-x-[4px] active:translate-y-[4px] active:shadow-none transition-all text-xs sm:text-base disabled:opacity-50 disabled:cursor-not-allowed text-center rounded-sm cursor-pointer whitespace-nowrap`}
@@ -909,7 +963,7 @@ const CameraView = ({ layout }: CameraViewProps) => {
               <button
                 type="button"
                 onClick={handleShare}
-                disabled={isSharing}
+                disabled={isSharing || isSaving || isArranging}
                 className={`${
                   isMobileMode ? 'w-full' : 'flex-1 sm:flex-none'
                 } min-h-[46px] sm:min-h-[48px] bg-[#1877F2] hover:bg-[#166fe5] text-[#FFE8D1] border-2 border-[#FFE8D1] px-4 sm:px-7 py-2.5 sm:py-3 font-bold uppercase tracking-wider shadow-[4px_4px_0_0_#FFE8D1] hover:translate-x-[2px] hover:translate-y-[2px] hover:shadow-[2px_2px_0_0_#FFE8D1] active:translate-x-[4px] active:translate-y-[4px] active:shadow-none transition-all text-xs sm:text-base inline-flex items-center justify-center gap-2 text-center disabled:opacity-55 disabled:cursor-not-allowed rounded-sm cursor-pointer whitespace-nowrap`}
