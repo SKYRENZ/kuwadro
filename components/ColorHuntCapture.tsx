@@ -7,7 +7,15 @@ import React, {
   useState,
   useSyncExternalStore,
 } from 'react';
-import { startCameraStream, captureFrame, stopCameraStream } from '@/lib/camera';
+import {
+  startCameraStream,
+  captureFrame,
+  stopCameraStream,
+  detectHasMultipleCameras,
+  detectIsMobileDevice,
+  resolveActualFacingMode,
+  type CameraFacingMode,
+} from '@/lib/camera';
 import { generateSubmissionBlob } from '@/lib/print';
 import {
   isOriginalOrder,
@@ -106,6 +114,13 @@ export default function ColorHuntCapture({
 
   const [cameraState, setCameraState] = useState<CameraState>('IDLE');
   const [cameraRetryKey, setCameraRetryKey] = useState(0);
+  const [facingMode, setFacingMode] = useState<CameraFacingMode>(() =>
+    detectIsMobileDevice() ? 'environment' : 'user'
+  );
+  const [actualFacingMode, setActualFacingMode] = useState<CameraFacingMode>(() =>
+    detectIsMobileDevice() ? 'environment' : 'user'
+  );
+  const [hasMultipleCameras, setHasMultipleCameras] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [captureError, setCaptureError] = useState<string | null>(null);
   const [countdown, setCountdown] = useState<number | null>(null);
@@ -113,6 +128,7 @@ export default function ColorHuntCapture({
   const [confirmingSubmit, setConfirmingSubmit] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const isCameraReady = cameraState === 'READY';
+  const shouldMirrorPreview = actualFacingMode === 'user';
 
   const timerSeconds = useSyncExternalStore<CaptureTimerSeconds>(
     subscribeTimer,
@@ -160,6 +176,21 @@ export default function ColorHuntCapture({
     };
   }, [clearTimers]);
 
+  // Keep camera-count detection updated when devices connect/disconnect
+  useEffect(() => {
+    const refreshCameras = () => {
+      void detectHasMultipleCameras().then((multiple) => {
+        if (isMountedRef.current) setHasMultipleCameras(multiple);
+      });
+    };
+    refreshCameras();
+    const devices = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
+    devices?.addEventListener?.('devicechange', refreshCameras);
+    return () => {
+      devices?.removeEventListener?.('devicechange', refreshCameras);
+    };
+  }, []);
+
   // Explicit camera readiness lifecycle: IDLE -> INITIALIZING -> READY -> STOPPED/ERROR
   useEffect(() => {
     let cancelled = false;
@@ -198,12 +229,48 @@ export default function ColorHuntCapture({
       setCameraError(null);
 
       try {
-        const stream = await startCameraStream(videoRef.current);
+        let stream: MediaStream;
+        let requestedMode: CameraFacingMode = facingMode;
+        try {
+          stream = await startCameraStream(videoRef.current, {
+            video: { facingMode: { ideal: requestedMode }, width: 640, height: 480 },
+          });
+        } catch (firstErr) {
+          const firstName = firstErr instanceof DOMException ? firstErr.name : '';
+          // If requested back camera isn't available on this device, fall back to default/front
+          if (
+            requestedMode === 'environment' &&
+            (firstName === 'OverconstrainedError' || firstName === 'NotFoundError')
+          ) {
+            requestedMode = 'user';
+            stream = await startCameraStream(videoRef.current, {
+              video: { facingMode: { ideal: 'user' }, width: 640, height: 480 },
+            });
+            if (!cancelled && isMountedRef.current) {
+              setFacingMode('user');
+            }
+          } else {
+            throw firstErr;
+          }
+        }
+
         if (cancelled) {
           stopCameraStream(stream);
           return;
         }
         streamRef.current = stream;
+
+        const resolvedFacing = resolveActualFacingMode(stream, requestedMode);
+        if (isMountedRef.current) {
+          setActualFacingMode(resolvedFacing);
+        }
+
+        // Re-check camera count now that permission has been granted
+        void detectHasMultipleCameras().then((multiple) => {
+          if (!cancelled && isMountedRef.current) {
+            setHasMultipleCameras(multiple);
+          }
+        });
 
         const el = videoRef.current;
         if (el) {
@@ -269,7 +336,7 @@ export default function ColorHuntCapture({
       if (initTimer !== null) clearTimeout(initTimer);
       releaseStream();
     };
-  }, [showCamera, cameraRetryKey, clearTimers]);
+  }, [showCamera, cameraRetryKey, facingMode, clearTimers]);
 
   const doCapture = useCallback(() => {
     if (!isMountedRef.current) return;
@@ -286,7 +353,10 @@ export default function ColorHuntCapture({
       resetFlash();
       setIsFlashing(true);
 
-      const dataUrl = captureFrame(videoRef.current!);
+      const liveFacing = resolveActualFacingMode(streamRef.current, facingMode);
+      const dataUrl = captureFrame(videoRef.current!, {
+        mirror: liveFacing === 'user',
+      });
       if (flashTimeoutRef.current !== null) clearTimeout(flashTimeoutRef.current);
       flashTimeoutRef.current = setTimeout(() => {
         flashTimeoutRef.current = null;
@@ -303,7 +373,19 @@ export default function ColorHuntCapture({
       );
       setCaptureError('Failed to capture photo. Please try again.');
     }
-  }, [resetFlash]);
+  }, [facingMode, resetFlash]);
+
+  const handleSwitchCamera = () => {
+    if (!hasMultipleCameras || isFlashing) return;
+    // Cancel any active countdown safely and disable shutter immediately
+    clearTimers();
+    setCountdown(null);
+    setIsFlashing(false);
+    setCaptureError(null);
+    setCameraError(null);
+    setCameraState('INITIALIZING');
+    setFacingMode((prev) => (prev === 'user' ? 'environment' : 'user'));
+  };
 
   const handleCapture = useCallback(() => {
     if (
@@ -629,9 +711,9 @@ export default function ColorHuntCapture({
                 autoPlay
                 playsInline
                 muted
-                className={`w-full h-full object-cover transform -scale-x-100 ${
-                  cameraState === 'ERROR' ? 'hidden' : 'block'
-                }`}
+                className={`w-full h-full object-cover ${
+                  shouldMirrorPreview ? 'transform -scale-x-100' : ''
+                } ${cameraState === 'ERROR' ? 'hidden' : 'block'}`}
               />
 
               {(cameraState === 'IDLE' || cameraState === 'INITIALIZING') && (
@@ -750,14 +832,45 @@ export default function ColorHuntCapture({
                   </div>
                 </button>
 
-                {/* Progress text */}
-                <div className="flex flex-col items-end font-mono text-xs font-bold text-[#FFE8D1]">
-                  <span>
-                    {filledCount} / {layout.count}
-                  </span>
-                  <span className="text-[9px] text-[#FFE8D1]/60 uppercase">
-                    Accepted
-                  </span>
+                {/* Camera switch + Progress text */}
+                <div className="flex items-center justify-end gap-2">
+                  {hasMultipleCameras && (
+                    <button
+                      type="button"
+                      onClick={handleSwitchCamera}
+                      disabled={cameraState === 'INITIALIZING' || isFlashing}
+                      aria-label={`Switch to ${facingMode === 'user' ? 'back' : 'front'} camera`}
+                      title={`Switch to ${facingMode === 'user' ? 'back' : 'front'} camera`}
+                      className="min-h-[44px] min-w-[44px] px-2 bg-[#2D1B11] hover:bg-[#4b2d1c] text-[#FFE8D1] border-2 border-[#FFE8D1]/60 rounded-full flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed active:scale-95 transition-transform"
+                    >
+                      <svg
+                        width="20"
+                        height="20"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M11 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5" />
+                        <path d="M13 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5" />
+                        <circle cx="12" cy="12" r="3" />
+                        <path d="m18 22-3-3 3-3" />
+                        <path d="m6 2 3 3-3 3" />
+                      </svg>
+                    </button>
+                  )}
+
+                  <div className="flex flex-col items-end font-mono text-xs font-bold text-[#FFE8D1]">
+                    <span>
+                      {filledCount} / {layout.count}
+                    </span>
+                    <span className="text-[9px] text-[#FFE8D1]/60 uppercase">
+                      Accepted
+                    </span>
+                  </div>
                 </div>
               </div>
             </div>
