@@ -253,7 +253,7 @@ export default function ColorHuntRoomPage() {
   };
 
   const handleHostAction = async (
-    action: 'start' | 'remove' | 'close',
+    action: 'start' | 'remove' | 'close' | 'start_voting',
     targetPlayerId?: string
   ) => {
     if (!room || !session?.isHost) return;
@@ -329,7 +329,10 @@ export default function ColorHuntRoomPage() {
         className={`relative z-10 flex-1 w-full pb-8 ${
           isMobileMode
             ? 'max-w-md'
-            : room?.status === 'comparison'
+            : room &&
+              (room.status === 'comparison' ||
+                room.status === 'voting' ||
+                room.status === 'results')
             ? 'max-w-5xl'
             : 'max-w-3xl'
         }`}
@@ -379,14 +382,23 @@ export default function ColorHuntRoomPage() {
               Back to Color Hunt
             </Link>
           </div>
-        ) : room.status === 'comparison' ? (
-          /* ───── COMPARISON GALLERY (CH.6) ───── */
+        ) : room.status === 'comparison' ||
+          room.status === 'voting' ||
+          room.status === 'results' ? (
+          /* ───── COMPARISON / VOTING / RESULTS GALLERY ───── */
           session && layout ? (
             <ColorHuntGallery
               roomCode={room.roomCode}
               sessionToken={session.token}
+              currentPlayerId={currentPlayer?.id ?? session.playerId}
               layoutName={layout.name}
+              roomStatus={room.status}
+              votingEnabled={room.votingEnabled}
               isHost={session.isHost}
+              onStartVoting={() => {
+                void handleHostAction('start_voting');
+              }}
+              onRoomUpdate={(updated) => setRoom(updated)}
               onCloseRoom={() => {
                 void handleHostAction('close');
               }}

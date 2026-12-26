@@ -313,7 +313,9 @@ export default function ColorHuntCapture({
     setIsSubmitting(true);
     setCaptureError(null);
     try {
-      const blob = await generateSubmissionBlob(completed, layout.id);
+      const blob = await generateSubmissionBlob(completed, layout.id, {
+        borderColorHex: color?.hex,
+      });
       const ext = blob.type === 'image/webp' ? 'webp' : 'jpg';
       const formData = new FormData();
       formData.append('file', blob, `color-hunt-${layout.id}.${ext}`);
@@ -420,7 +422,10 @@ export default function ColorHuntCapture({
             </span>
           </div>
 
-          <div className="w-full max-w-lg aspect-[4/3] bg-[#2D1B11] border-4 border-[#FFE8D1] overflow-hidden rounded-sm">
+          <div
+            className="w-full max-w-lg aspect-[4/3] bg-[#2D1B11] border-[6px] overflow-hidden rounded-sm ring-2 ring-[#3D2314]/50"
+            style={{ borderColor: color?.hex ?? '#FFE8D1' }}
+          >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={pendingPhoto}
@@ -637,17 +642,16 @@ export default function ColorHuntCapture({
           </div>
 
           <div
-            className={`w-full mx-auto bg-[#FFE8D1] p-2.5 sm:p-3.5 rounded-[2px] border-2 border-[#3D2314] ${
-              isVerticalStrip
-                ? 'max-w-[260px]'
-                : layout.type === 'strip'
-                ? 'max-w-full'
-                : 'max-w-lg'
-            }`}
+            className="w-full mx-auto bg-[#FFE8D1] p-2.5 sm:p-3.5 rounded-[2px] border-[8px] ring-2 ring-[#3D2314]/40"
+            style={{ borderColor: color?.hex ?? '#3D2314' }}
           >
             <div className={`grid gap-2 p-2 bg-[#3D2314] ${layout.preview.gridClass}`}>
               {slots.map((src, i) => (
-                <div key={i} className="relative aspect-[4/3] overflow-hidden bg-[#2D1B11]">
+                <div
+                  key={i}
+                  className="relative aspect-[4/3] overflow-hidden bg-[#2D1B11] border-2"
+                  style={{ borderColor: color?.hex ?? '#3D2314' }}
+                >
                   {src && (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img src={src} alt={`Shot ${i + 1}`} className="w-full h-full object-cover" />

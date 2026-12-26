@@ -6,70 +6,100 @@ import { useInterfaceMode } from '@/components/InterfaceModeProvider';
 import { downloadImage } from '@/lib/print';
 import {
   type ComparisonSubmission,
-  HUNT_COLORS,
+  type GameRoomPublic,
+  type GameRoomStatus,
+  getHuntColorById,
+  type VotingSummary,
 } from '@/lib/colorHunt/types';
 
 interface ColorHuntGalleryProps {
   roomCode: string;
   sessionToken: string;
+  currentPlayerId: string | null;
   layoutName: string;
+  roomStatus: GameRoomStatus;
+  votingEnabled: boolean;
   isHost: boolean;
+  onStartVoting?: () => void;
+  onRoomUpdate?: (room: GameRoomPublic) => void;
   onCloseRoom?: () => void;
-}
-
-function getColorInfo(colorId: string | null) {
-  if (!colorId) return null;
-  return HUNT_COLORS.find((c) => c.id === colorId) ?? null;
 }
 
 export default function ColorHuntGallery({
   roomCode,
   sessionToken,
+  currentPlayerId,
   layoutName,
+  roomStatus,
+  votingEnabled,
   isHost,
+  onStartVoting,
+  onRoomUpdate,
   onCloseRoom,
 }: ColorHuntGalleryProps) {
   const { effectiveMode } = useInterfaceMode();
   const isMobileMode = effectiveMode === 'mobile';
 
   const [submissions, setSubmissions] = useState<ComparisonSubmission[]>([]);
+  const [votingSummary, setVotingSummary] = useState<VotingSummary | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [voteError, setVoteError] = useState<string | null>(null);
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+  const [confirmVoteTarget, setConfirmVoteTarget] =
+    useState<ComparisonSubmission | null>(null);
+  const [isVoting, setIsVoting] = useState(false);
 
-  const loadSubmissions = useCallback(async () => {
-    setIsLoading(true);
-    setError(null);
-    try {
-      const res = await fetch(
-        `/api/color-hunt/rooms/${encodeURIComponent(roomCode)}/submissions`,
-        {
-          headers: { Authorization: `Bearer ${sessionToken}` },
-          cache: 'no-store',
+  const loadSubmissions = useCallback(
+    async (silent = false) => {
+      if (!silent) setIsLoading(true);
+      setError(null);
+      try {
+        const res = await fetch(
+          `/api/color-hunt/rooms/${encodeURIComponent(roomCode)}/submissions`,
+          {
+            headers: { Authorization: `Bearer ${sessionToken}` },
+            cache: 'no-store',
+          }
+        );
+        const data = (await res.json().catch(() => ({}))) as {
+          room?: GameRoomPublic;
+          submissions?: ComparisonSubmission[];
+          votingSummary?: VotingSummary;
+          error?: string;
+        };
+        if (!res.ok || !data.submissions) {
+          if (!silent) setError(data.error || 'Unable to load submitted layouts.');
+          return;
         }
-      );
-      const data = (await res.json().catch(() => ({}))) as {
-        submissions?: ComparisonSubmission[];
-        error?: string;
-      };
-      if (!res.ok || !data.submissions) {
-        setError(data.error || 'Unable to load submitted layouts.');
-        return;
+        setSubmissions(data.submissions);
+        if (data.votingSummary) setVotingSummary(data.votingSummary);
+        if (data.room && onRoomUpdate) onRoomUpdate(data.room);
+      } catch {
+        if (!silent) setError('Connection unavailable. Please try again.');
+      } finally {
+        if (!silent) setIsLoading(false);
       }
-      setSubmissions(data.submissions);
-    } catch {
-      setError('Connection unavailable. Please try again.');
-    } finally {
-      setIsLoading(false);
-    }
-  }, [roomCode, sessionToken]);
+    },
+    [roomCode, sessionToken, onRoomUpdate]
+  );
 
+  // Initial load + refresh when status changes between comparison/voting/results
   useEffect(() => {
     const initial = setTimeout(() => {
-      void loadSubmissions();
+      void loadSubmissions(false);
     }, 0);
     return () => clearTimeout(initial);
-  }, [loadSubmissions]);
+  }, [loadSubmissions, roomStatus]);
+
+  // Poll silently while in voting stage so progress & results sync live
+  useEffect(() => {
+    if (roomStatus !== 'voting') return;
+    const id = setInterval(() => {
+      void loadSubmissions(true);
+    }, 2500);
+    return () => clearInterval(id);
+  }, [roomStatus, loadSubmissions]);
 
   // Keyboard navigation for full-image preview modal
   useEffect(() => {
@@ -93,10 +123,48 @@ export default function ColorHuntGallery({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [selectedIndex, submissions.length]);
 
+  const handleConfirmVote = async () => {
+    if (!confirmVoteTarget) return;
+    setIsVoting(true);
+    setVoteError(null);
+    try {
+      const res = await fetch(
+        `/api/color-hunt/rooms/${encodeURIComponent(roomCode)}/vote`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${sessionToken}`,
+          },
+          body: JSON.stringify({ targetPlayerId: confirmVoteTarget.playerId }),
+        }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        room?: GameRoomPublic;
+        votingSummary?: VotingSummary;
+        error?: string;
+      };
+      if (!res.ok) {
+        setVoteError(data.error || 'Could not submit your vote.');
+        setConfirmVoteTarget(null);
+        return;
+      }
+      if (data.votingSummary) setVotingSummary(data.votingSummary);
+      if (data.room && onRoomUpdate) onRoomUpdate(data.room);
+      setConfirmVoteTarget(null);
+      void loadSubmissions(true);
+    } catch {
+      setVoteError('Connection unavailable. Please retry your vote.');
+      setConfirmVoteTarget(null);
+    } finally {
+      setIsVoting(false);
+    }
+  };
+
   const activeEntry =
     selectedIndex !== null ? submissions[selectedIndex] ?? null : null;
   const activeColor = activeEntry
-    ? getColorInfo(activeEntry.assignedColor)
+    ? getHuntColorById(activeEntry.assignedColor)
     : null;
 
   const handleDownload = (entry: ComparisonSubmission) => {
@@ -112,10 +180,14 @@ export default function ColorHuntGallery({
     );
   };
 
+  const isVotingStage = roomStatus === 'voting';
+  const isResultsStage = roomStatus === 'results';
+  const viewerHasVoted = Boolean(votingSummary?.viewerHasVoted);
+
   if (isLoading) {
     return (
       <div className="bg-[#E2D2B8] border-4 border-[#3D2314] rounded-sm p-8 text-center font-bold">
-        Loading comparison gallery...
+        Loading gallery...
       </div>
     );
   }
@@ -126,7 +198,7 @@ export default function ColorHuntGallery({
         <p className="font-bold text-sm">{error}</p>
         <button
           type="button"
-          onClick={() => void loadSubmissions()}
+          onClick={() => void loadSubmissions(false)}
           className="min-h-[42px] px-4 py-2 bg-[#D97732] text-[#FFE8D1] border-2 border-[#FFE8D1] rounded-sm text-xs font-black uppercase tracking-wider cursor-pointer"
         >
           Retry
@@ -135,24 +207,85 @@ export default function ColorHuntGallery({
     );
   }
 
+  const winners = isResultsStage
+    ? submissions.filter((s) => s.isWinner)
+    : [];
+
   return (
     <div className="w-full flex flex-col gap-4 sm:gap-5">
-      {/* Header Banner */}
-      <div className="bg-[#3D2314] text-[#FFE8D1] border-4 border-[#3D2314] rounded-sm shadow-[6px_6px_0_0_#D97732] p-4 sm:p-6 text-center">
-        <span className="inline-block px-3 py-1 mb-2 text-[10px] font-black uppercase tracking-[0.2em] bg-[#16A34A] border border-[#FFE8D1] rounded-sm">
-          All Players Submitted · Visual Comparison
+      {/* Stage Banner */}
+      <div className="bg-[#3D2314] text-[#FFE8D1] border-4 border-[#3D2314] rounded-sm shadow-[6px_6px_0_0_#D97732] p-4 sm:p-6 text-center flex flex-col items-center gap-2">
+        <span className="inline-block px-3 py-1 text-[10px] font-black uppercase tracking-[0.2em] bg-[#16A34A] border border-[#FFE8D1] rounded-sm">
+          {isResultsStage
+            ? votingSummary?.isTie
+              ? "Voting Complete · It's a Tie!"
+              : 'Voting Complete · Results'
+            : isVotingStage
+            ? 'Voting Stage · Pick Your Favorite'
+            : 'All Players Submitted · Visual Comparison'}
         </span>
+
         <h2
           className="text-2xl sm:text-3xl font-black uppercase leading-tight"
           style={{ fontFamily: 'ui-serif, Georgia, serif' }}
         >
-          Color Hunt Gallery
+          {isResultsStage
+            ? 'Color Hunt Results'
+            : isVotingStage
+            ? 'Cast Your Vote'
+            : 'Color Hunt Gallery'}
         </h2>
-        <p className="mt-1 text-xs sm:text-sm text-[#FFE8D1]/80 font-serif italic">
-          {submissions.length}{' '}
-          {submissions.length === 1 ? 'entry' : 'entries'} · {layoutName} layout
+
+        <p className="text-xs sm:text-sm text-[#FFE8D1]/80 font-serif italic">
+          {isResultsStage && winners.length > 0
+            ? winners.length > 1
+              ? `Tied for first: ${winners.map((w) => w.displayName).join(' & ')}`
+              : `Winner: ${winners[0].displayName}`
+            : isVotingStage && votingSummary
+            ? `${votingSummary.votesCast} of ${votingSummary.totalEligibleVoters} players have voted.`
+            : `${submissions.length} ${submissions.length === 1 ? 'entry' : 'entries'} · ${layoutName} layout`}
         </p>
+
+        {/* Voting progress wait hint */}
+        {isVotingStage && viewerHasVoted && (
+          <p className="mt-1 px-3 py-1 bg-[#2D1B11] border border-[#D97732] rounded-sm text-xs text-[#FFE8D1]">
+            Your vote is locked! Waiting for remaining players...
+          </p>
+        )}
+
+        {/* Host trigger to begin voting after reviewing comparison */}
+        {roomStatus === 'comparison' && votingEnabled && isHost && onStartVoting && (
+          <button
+            type="button"
+            onClick={onStartVoting}
+            className="mt-2 min-h-[46px] px-6 py-2.5 bg-[#D97732] hover:bg-[#c96622] text-[#FFE8D1] border-2 border-[#FFE8D1] rounded-sm font-black text-xs sm:text-sm uppercase tracking-widest shadow-[3px_3px_0_0_#FFE8D1] cursor-pointer"
+          >
+            Start Voting →
+          </button>
+        )}
+        {roomStatus === 'comparison' && votingEnabled && !isHost && (
+          <p className="mt-1 text-[11px] text-[#FFE8D1]/70 font-serif italic">
+            The host can start voting once everyone finishes comparing.
+          </p>
+        )}
       </div>
+
+      {voteError && (
+        <div
+          role="alert"
+          className="bg-[#3D2314] text-[#FFE8D1] border-2 border-[#D97732] px-4 py-2.5 rounded-sm text-xs sm:text-sm flex items-center justify-between gap-2"
+        >
+          <span>{voteError}</span>
+          <button
+            type="button"
+            onClick={() => setVoteError(null)}
+            aria-label="Dismiss error"
+            className="font-bold cursor-pointer"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* Responsive Gallery Grid */}
       <div
@@ -163,11 +296,20 @@ export default function ColorHuntGallery({
         }`}
       >
         {submissions.map((entry, idx) => {
-          const color = getColorInfo(entry.assignedColor);
+          const color = getHuntColorById(entry.assignedColor);
+          const isSelf = entry.playerId === currentPlayerId;
+          const isMyVote = votingSummary?.viewerTargetPlayerId === entry.playerId;
+
           return (
             <article
               key={entry.id}
-              className="bg-[#E2D2B8] border-4 border-[#3D2314] rounded-sm shadow-[6px_6px_0_0_#3D2314] p-3 flex flex-col gap-2.5"
+              className={`bg-[#E2D2B8] border-4 rounded-sm shadow-[6px_6px_0_0_#3D2314] p-3 flex flex-col gap-2.5 ${
+                isResultsStage && entry.isWinner
+                  ? 'border-[#D97732] ring-2 ring-[#3D2314]'
+                  : isMyVote
+                  ? 'border-[#16A34A]'
+                  : 'border-[#3D2314]'
+              }`}
             >
               {/* Player & Color Badge */}
               <div className="flex items-center justify-between gap-2">
@@ -179,6 +321,7 @@ export default function ColorHuntGallery({
                   />
                   <span className="font-black text-sm text-[#3D2314] truncate">
                     {entry.displayName}
+                    {isSelf ? ' (You)' : ''}
                   </span>
                 </div>
                 <span className="text-[10px] font-mono font-bold uppercase px-2 py-0.5 bg-[#FFE8D1] border border-[#3D2314]/40 rounded-sm text-[#3D2314] shrink-0">
@@ -186,12 +329,36 @@ export default function ColorHuntGallery({
                 </span>
               </div>
 
-              {/* Completed Composition Preview */}
+              {/* Results badge (only shown in results stage) */}
+              {isResultsStage && (
+                <div className="flex items-center justify-between gap-2 text-xs font-black uppercase">
+                  <span
+                    className={`px-2 py-0.5 rounded-sm border border-[#3D2314] ${
+                      entry.isWinner
+                        ? 'bg-[#D97732] text-[#FFE8D1]'
+                        : 'bg-[#FFE8D1] text-[#3D2314]'
+                    }`}
+                  >
+                    {entry.isWinner
+                      ? votingSummary?.isTie
+                        ? 'Tied #1'
+                        : 'Winner'
+                      : `#${idx + 1}`}
+                  </span>
+                  <span className="font-mono text-[#3D2314]">
+                    {entry.voteCount ?? 0}{' '}
+                    {(entry.voteCount ?? 0) === 1 ? 'vote' : 'votes'}
+                  </span>
+                </div>
+              )}
+
+              {/* Completed Composition Preview framed in player's assigned color */}
               <button
                 type="button"
                 onClick={() => setSelectedIndex(idx)}
                 aria-label={`View ${entry.displayName}'s completed layout full screen`}
-                className="w-full bg-[#FFE8D1] border-2 border-[#3D2314] rounded-[2px] p-1.5 cursor-pointer hover:border-[#D97732] transition-colors flex items-center justify-center overflow-hidden"
+                className="w-full bg-[#FFE8D1] border-[5px] ring-1 ring-[#3D2314]/40 rounded-[2px] p-1 cursor-pointer transition-transform hover:scale-[1.01] flex items-center justify-center overflow-hidden"
+                style={{ borderColor: color?.hex ?? '#3D2314' }}
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
@@ -200,6 +367,30 @@ export default function ColorHuntGallery({
                   className="w-full h-auto max-h-[360px] object-contain block"
                 />
               </button>
+
+              {/* Voting Control */}
+              {isVotingStage && (
+                <button
+                  type="button"
+                  disabled={isSelf || viewerHasVoted || isVoting}
+                  onClick={() => setConfirmVoteTarget(entry)}
+                  className={`w-full min-h-[42px] px-3 py-2 border-2 border-[#3D2314] rounded-sm text-xs font-black uppercase tracking-wider cursor-pointer disabled:cursor-not-allowed transition-colors ${
+                    isMyVote
+                      ? 'bg-[#16A34A] text-white'
+                      : isSelf || viewerHasVoted
+                      ? 'bg-[#E2D2B8] text-[#6B4E31] opacity-60'
+                      : 'bg-[#D97732] hover:bg-[#c96622] text-[#FFE8D1]'
+                  }`}
+                >
+                  {isMyVote
+                    ? 'Voted ✓'
+                    : isSelf
+                    ? 'Your Layout'
+                    : viewerHasVoted
+                    ? 'Vote Locked'
+                    : `Vote for ${entry.displayName}`}
+                </button>
+              )}
 
               {/* Entry Actions */}
               <div className="grid grid-cols-2 gap-2">
@@ -242,6 +433,50 @@ export default function ColorHuntGallery({
         )}
       </div>
 
+      {/* Vote Confirmation Modal */}
+      {confirmVoteTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm your vote"
+          className="fixed inset-0 z-50 bg-[#2D1B11]/85 p-4 flex items-center justify-center"
+          onClick={() => !isVoting && setConfirmVoteTarget(null)}
+        >
+          <div
+            className="w-full max-w-sm bg-[#E2D2B8] border-4 border-[#3D2314] rounded-sm shadow-[8px_8px_0_0_#D97732] p-5 text-center flex flex-col gap-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3
+              className="text-xl font-black uppercase text-[#3D2314]"
+              style={{ fontFamily: 'ui-serif, Georgia, serif' }}
+            >
+              Confirm Your Vote
+            </h3>
+            <p className="text-sm text-[#6B4E31] font-serif italic">
+              Vote for <strong className="text-[#3D2314]">{confirmVoteTarget.displayName}</strong>? Votes are final once submitted.
+            </p>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={isVoting}
+                onClick={() => setConfirmVoteTarget(null)}
+                className="min-h-[44px] bg-[#FFE8D1] text-[#3D2314] border-2 border-[#3D2314] rounded-sm text-xs font-black uppercase cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isVoting}
+                onClick={() => void handleConfirmVote()}
+                className="min-h-[44px] bg-[#16A34A] text-white border-2 border-[#3D2314] rounded-sm text-xs font-black uppercase cursor-pointer disabled:opacity-50"
+              >
+                {isVoting ? 'Voting...' : 'Confirm Vote'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Full-Image Preview Modal / Lightbox */}
       {activeEntry && selectedIndex !== null && (
         <div
@@ -255,7 +490,6 @@ export default function ColorHuntGallery({
             className="w-full max-w-3xl bg-[#E2D2B8] border-4 border-[#3D2314] rounded-sm shadow-[8px_8px_0_0_#D97732] p-3 sm:p-5 flex flex-col gap-3 max-h-[92dvh]"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Modal Header */}
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <span
@@ -279,8 +513,10 @@ export default function ColorHuntGallery({
               </button>
             </div>
 
-            {/* Image */}
-            <div className="flex-1 min-h-0 bg-[#FFE8D1] border-2 border-[#3D2314] p-2 flex items-center justify-center overflow-auto">
+            <div
+              className="flex-1 min-h-0 bg-[#FFE8D1] border-[6px] ring-1 ring-[#3D2314]/40 p-2 flex items-center justify-center overflow-auto"
+              style={{ borderColor: activeColor?.hex ?? '#3D2314' }}
+            >
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src={activeEntry.imageDataUrl}
@@ -289,7 +525,6 @@ export default function ColorHuntGallery({
               />
             </div>
 
-            {/* Prev / Save / Next */}
             <div className="flex items-center justify-between gap-2">
               <button
                 type="button"

@@ -48,6 +48,7 @@ export default function ColorHuntCreatePage() {
   const [maxPlayers, setMaxPlayers] = useState<number>(DEFAULT_MAX_PLAYERS);
   const [colorMode, setColorMode] = useState<ColorAssignmentMode>('random');
   const [allowDuplicateColors, setAllowDuplicateColors] = useState(false);
+  const [votingEnabled, setVotingEnabled] = useState(false);
 
   // Inline validation + submission state
   const [nameError, setNameError] = useState<string | null>(null);
@@ -137,6 +138,7 @@ export default function ColorHuntCreatePage() {
           maxPlayers,
           colorAssignmentMode: colorMode,
           allowDuplicateColors,
+          votingEnabled,
         }),
       });
 
@@ -468,6 +470,24 @@ export default function ColorHuntCreatePage() {
                   type="checkbox"
                   checked={allowDuplicateColors}
                   onChange={(e) => setAllowDuplicateColors(e.target.checked)}
+                  className="w-5 h-5 accent-[#D97732] shrink-0 cursor-pointer"
+                />
+              </label>
+
+              {/* Enable Voting Toggle */}
+              <label className="flex items-center justify-between gap-3 p-3.5 bg-[#FFE8D1] border-2 border-[#3D2314] rounded-sm cursor-pointer">
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-xs sm:text-sm font-black uppercase tracking-wide text-[#3D2314]">
+                    Enable Voting
+                  </span>
+                  <span className="text-[11px] text-[#6B4E31] leading-snug">
+                    Let players vote for their favorite Color Hunt photo layout after everyone finishes.
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={votingEnabled}
+                  onChange={(e) => setVotingEnabled(e.target.checked)}
                   className="w-5 h-5 accent-[#D97732] shrink-0 cursor-pointer"
                 />
               </label>
