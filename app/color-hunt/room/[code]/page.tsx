@@ -287,6 +287,20 @@ export default function ColorHuntRoomPage() {
     }
   };
 
+  const handleRoomUpdate = useCallback((updated: GameRoomPublic) => {
+    setRoom(updated);
+  }, []);
+
+  const handleStartVotingAction = useCallback(() => {
+    void handleHostAction('start_voting');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room?.roomCode, session?.isHost, session?.token]);
+
+  const handleCloseRoomAction = useCallback(() => {
+    void handleHostAction('close');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room?.roomCode, session?.isHost, session?.token]);
+
   const canHostStart = Boolean(
     room &&
       room.players.length >= 2 &&
@@ -395,13 +409,9 @@ export default function ColorHuntRoomPage() {
               roomStatus={room.status}
               votingEnabled={room.votingEnabled}
               isHost={session.isHost}
-              onStartVoting={() => {
-                void handleHostAction('start_voting');
-              }}
-              onRoomUpdate={(updated) => setRoom(updated)}
-              onCloseRoom={() => {
-                void handleHostAction('close');
-              }}
+              onStartVoting={handleStartVotingAction}
+              onRoomUpdate={handleRoomUpdate}
+              onCloseRoom={handleCloseRoomAction}
             />
           ) : (
             <div className="bg-[#3D2314] text-[#FFE8D1] border-4 border-[#3D2314] rounded-sm shadow-[8px_8px_0_0_#D97732] p-6 sm:p-8 text-center flex flex-col items-center gap-3">

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import InterfaceModeToggle from '@/components/InterfaceModeToggle';
@@ -56,6 +56,13 @@ export default function ColorHuntCreatePage() {
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  // Continue and Create occupy the same slot. React can reuse that <button>
+  // and flip it to type="submit" before the click finishes, which submits the
+  // form as soon as Step 3 renders. Creation is armed only by that button's click.
+  const createIntentRef = useRef(false);
+  const submittingRef = useRef(false);
+  const advancingRef = useRef(false);
+
   const exceedsUniqueColors =
     !allowDuplicateColors && maxPlayers > HUNT_COLORS.length;
 
@@ -89,7 +96,27 @@ export default function ColorHuntCreatePage() {
     return true;
   };
 
+  const validateStep3 = (): boolean => {
+    if (colorMode !== 'random' && colorMode !== 'manual') {
+      setError('Choose how colors are assigned.');
+      return false;
+    }
+    if (exceedsUniqueColors) {
+      setError(
+        `Only ${HUNT_COLORS.length} unique colors are available. Enable duplicate colors or lower maximum players.`
+      );
+      return false;
+    }
+    return true;
+  };
+
   const handleNext = () => {
+    if (advancingRef.current) return;
+    advancingRef.current = true;
+    queueMicrotask(() => {
+      advancingRef.current = false;
+    });
+
     setError(null);
     if (step === 1 && validateStep1()) {
       setStep(2);
@@ -99,18 +126,45 @@ export default function ColorHuntCreatePage() {
   };
 
   const handleBackStep = () => {
+    createIntentRef.current = false;
     setError(null);
     setStep((prev) => (prev > 1 ? ((prev - 1) as WizardStep) : 1));
+  };
+
+  const handleFormKeyDown = (event: React.KeyboardEvent<HTMLFormElement>) => {
+    if (event.key !== 'Enter') return;
+
+    // A held Enter on Step 2 would repeat into Step 3 and submit the new button.
+    if (event.repeat) {
+      event.preventDefault();
+      return;
+    }
+
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    const tag = target.tagName;
+    if (tag === 'BUTTON' || tag === 'A' || tag === 'TEXTAREA') return;
+
+    if (step < 3) {
+      event.preventDefault();
+      handleNext();
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
-    if (step < 3) {
-      handleNext();
+    const requested = createIntentRef.current;
+    createIntentRef.current = false;
+
+    // Steps 1–2, and the click that first lands on Step 3, never create a room.
+    if (!requested || step !== 3) {
+      if (!requested && step < 3) handleNext();
       return;
     }
+
+    if (submittingRef.current) return;
 
     if (!validateStep1()) {
       setStep(1);
@@ -120,26 +174,26 @@ export default function ColorHuntCreatePage() {
       setStep(2);
       return;
     }
-    if (exceedsUniqueColors) {
-      setError(
-        `Only ${HUNT_COLORS.length} unique colors are available. Enable duplicate colors or lower maximum players.`
-      );
+    if (!validateStep3()) {
       return;
     }
 
+    const payload = {
+      hostName: hostName.trim(),
+      layoutId,
+      maxPlayers,
+      colorAssignmentMode: colorMode,
+      allowDuplicateColors,
+      votingEnabled,
+    };
+
+    submittingRef.current = true;
     setIsSubmitting(true);
     try {
       const res = await fetch('/api/color-hunt/rooms', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          hostName: hostName.trim(),
-          layoutId,
-          maxPlayers,
-          colorAssignmentMode: colorMode,
-          allowDuplicateColors,
-          votingEnabled,
-        }),
+        body: JSON.stringify(payload),
       });
 
       const data = (await res.json().catch(() => ({}))) as Partial<
@@ -160,13 +214,13 @@ export default function ColorHuntCreatePage() {
       router.push(data.invitePath || `/color-hunt/room/${data.room.roomCode}`);
     } catch (err: unknown) {
       console.error('Create room error:', err);
+      submittingRef.current = false;
+      setIsSubmitting(false);
       setError(
         err instanceof Error
           ? err.message
           : 'Connection unavailable. Please try again.'
       );
-    } finally {
-      setIsSubmitting(false);
     }
   };
 
@@ -224,6 +278,7 @@ export default function ColorHuntCreatePage() {
       >
         <form
           onSubmit={handleSubmit}
+          onKeyDown={handleFormKeyDown}
           noValidate
           className="bg-[#E2D2B8] border-4 border-[#3D2314] rounded-sm shadow-[6px_6px_0_0_#3D2314] sm:shadow-[8px_8px_0_0_#3D2314] p-4 sm:p-6 flex flex-col gap-5"
         >
@@ -522,16 +577,24 @@ export default function ColorHuntCreatePage() {
 
             {step < 3 ? (
               <button
+                key="wizard-continue"
                 type="button"
-                onClick={handleNext}
+                onClick={(event) => {
+                  event.preventDefault();
+                  handleNext();
+                }}
                 className="flex-1 min-h-[48px] bg-[#D97732] hover:bg-[#c96622] text-[#FFE8D1] border-[3px] border-[#3D2314] rounded-sm font-black text-xs sm:text-sm uppercase tracking-widest shadow-[4px_4px_0_0_#3D2314] hover:translate-x-[2px] hover:translate-y-[2px] hover:shadow-[2px_2px_0_0_#3D2314] active:translate-x-[4px] active:translate-y-[4px] active:shadow-none transition-all cursor-pointer"
               >
                 Continue →
               </button>
             ) : (
               <button
+                key="wizard-create"
                 type="submit"
                 disabled={isSubmitting || exceedsUniqueColors}
+                onClick={() => {
+                  createIntentRef.current = true;
+                }}
                 className="flex-1 min-h-[50px] bg-[#D97732] hover:bg-[#c96622] text-[#FFE8D1] border-[3px] border-[#3D2314] rounded-sm font-black text-xs sm:text-sm uppercase tracking-widest shadow-[4px_4px_0_0_#3D2314] hover:translate-x-[2px] hover:translate-y-[2px] hover:shadow-[2px_2px_0_0_#3D2314] active:translate-x-[4px] active:translate-y-[4px] active:shadow-none transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {isSubmitting ? 'Creating Room...' : 'Create Private Room'}

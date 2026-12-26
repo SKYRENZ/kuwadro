@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useInterfaceMode } from '@/components/InterfaceModeProvider';
-import { downloadImage } from '@/lib/print';
+import ColorHuntCollage from '@/components/ColorHuntCollage';
+import { downloadSubmissionEntry } from '@/lib/colorHunt/collage';
 import {
   type ComparisonSubmission,
   type GameRoomPublic,
@@ -45,15 +46,35 @@ export default function ColorHuntGallery({
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [voteError, setVoteError] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'individual' | 'collage'>('individual');
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   const [confirmVoteTarget, setConfirmVoteTarget] =
     useState<ComparisonSubmission | null>(null);
   const [isVoting, setIsVoting] = useState(false);
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
+
+  // Refs prevent unstable parent callbacks / polling from causing flicker loops
+  const onRoomUpdateRef = useRef(onRoomUpdate);
+  const hasLoadedOnceRef = useRef(false);
+  const inFlightRef = useRef(false);
+  const requestIdRef = useRef(0);
+
+  useEffect(() => {
+    onRoomUpdateRef.current = onRoomUpdate;
+  }, [onRoomUpdate]);
 
   const loadSubmissions = useCallback(
     async (silent = false) => {
-      if (!silent) setIsLoading(true);
-      setError(null);
+      if (inFlightRef.current) return;
+      inFlightRef.current = true;
+      const currentRequestId = ++requestIdRef.current;
+
+      const shouldShowFullLoader = !silent && !hasLoadedOnceRef.current;
+      if (shouldShowFullLoader) setIsLoading(true);
+      if (!silent) setError(null);
+
       try {
         const res = await fetch(
           `/api/color-hunt/rooms/${encodeURIComponent(roomCode)}/submissions`,
@@ -68,29 +89,66 @@ export default function ColorHuntGallery({
           votingSummary?: VotingSummary;
           error?: string;
         };
+
+        // Ignore stale responses
+        if (currentRequestId !== requestIdRef.current) return;
+
         if (!res.ok || !data.submissions) {
-          if (!silent) setError(data.error || 'Unable to load submitted layouts.');
+          if (!hasLoadedOnceRef.current) {
+            setError(data.error || 'Unable to load submitted layouts.');
+          }
           return;
         }
-        setSubmissions(data.submissions);
+
+        // Preserve previously loaded signed URLs for unchanged entries so <img>
+        // elements never reload or flicker on background refreshes.
+        setSubmissions((prev) => {
+          const existingUrls = new Map(
+            prev
+              .filter((item) => Boolean(item.imageDataUrl))
+              .map((item) => [item.id, item.imageDataUrl])
+          );
+          return data.submissions!.map((item) => {
+            const stableUrl = existingUrls.get(item.id) ?? item.imageDataUrl;
+            return { ...item, imageDataUrl: stableUrl };
+          });
+        });
+
+        hasLoadedOnceRef.current = true;
         if (data.votingSummary) setVotingSummary(data.votingSummary);
-        if (data.room && onRoomUpdate) onRoomUpdate(data.room);
+        if (data.room && onRoomUpdateRef.current) {
+          onRoomUpdateRef.current(data.room);
+        }
       } catch {
-        if (!silent) setError('Connection unavailable. Please try again.');
+        if (!hasLoadedOnceRef.current) {
+          setError('Connection unavailable. Please try again.');
+        }
       } finally {
-        if (!silent) setIsLoading(false);
+        if (currentRequestId === requestIdRef.current) {
+          inFlightRef.current = false;
+          if (shouldShowFullLoader) setIsLoading(false);
+        }
       }
     },
-    [roomCode, sessionToken, onRoomUpdate]
+    [roomCode, sessionToken]
   );
 
-  // Initial load + refresh when status changes between comparison/voting/results
+  // Initial load once per room/session
   useEffect(() => {
     const initial = setTimeout(() => {
-      void loadSubmissions(false);
+      void loadSubmissions(hasLoadedOnceRef.current);
     }, 0);
     return () => clearTimeout(initial);
-  }, [loadSubmissions, roomStatus]);
+  }, [loadSubmissions]);
+
+  // Silent metadata refresh when stage transitions (never blanks the gallery)
+  useEffect(() => {
+    if (!hasLoadedOnceRef.current) return;
+    const t = setTimeout(() => {
+      void loadSubmissions(true);
+    }, 0);
+    return () => clearTimeout(t);
+  }, [roomStatus, loadSubmissions]);
 
   // Poll silently while in voting stage so progress & results sync live
   useEffect(() => {
@@ -167,17 +225,21 @@ export default function ColorHuntGallery({
     ? getHuntColorById(activeEntry.assignedColor)
     : null;
 
-  const handleDownload = (entry: ComparisonSubmission) => {
-    const safeName = entry.displayName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-    const ext = entry.imageDataUrl.startsWith('data:image/webp')
-      ? 'webp'
-      : entry.imageDataUrl.startsWith('data:image/jpeg')
-      ? 'jpg'
-      : 'png';
-    downloadImage(
-      entry.imageDataUrl,
-      `kuwadro-color-hunt-${roomCode.toLowerCase()}-${safeName || 'player'}.${ext}`
-    );
+  const handleDownload = async (entry: ComparisonSubmission) => {
+    setDownloadError(null);
+    setDownloadingId(entry.id);
+    try {
+      await downloadSubmissionEntry(entry, roomCode, sessionToken);
+    } catch (err: unknown) {
+      console.error('Individual download failed:', err);
+      setDownloadError(
+        err instanceof Error
+          ? err.message
+          : 'Could not download this image. Please try again.'
+      );
+    } finally {
+      setDownloadingId(null);
+    }
   };
 
   const isVotingStage = roomStatus === 'voting';
@@ -287,14 +349,81 @@ export default function ColorHuntGallery({
         </div>
       )}
 
-      {/* Responsive Gallery Grid */}
-      <div
-        className={`grid gap-4 sm:gap-5 ${
-          isMobileMode
-            ? 'grid-cols-1'
-            : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
-        }`}
-      >
+      {/* View Mode Switcher: Individual vs Group Collage */}
+      {submissions.length > 0 && (
+        <div
+          role="tablist"
+          aria-label="Comparison view mode"
+          className="w-fit mx-auto bg-[#E2D2B8] border-[3px] border-[#3D2314] rounded-sm p-1 flex items-center gap-1 shadow-[3px_3px_0_0_#3D2314]"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === 'individual'}
+            onClick={() => setViewMode('individual')}
+            className={`min-h-[38px] px-4 py-1.5 rounded-[2px] text-xs font-black uppercase tracking-wider cursor-pointer transition-colors ${
+              viewMode === 'individual'
+                ? 'bg-[#D97732] text-[#FFE8D1]'
+                : 'bg-transparent text-[#3D2314] hover:bg-[#FFE8D1]/70'
+            }`}
+          >
+            Individual
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === 'collage'}
+            onClick={() => setViewMode('collage')}
+            className={`min-h-[38px] px-4 py-1.5 rounded-[2px] text-xs font-black uppercase tracking-wider cursor-pointer transition-colors ${
+              viewMode === 'collage'
+                ? 'bg-[#D97732] text-[#FFE8D1]'
+                : 'bg-transparent text-[#3D2314] hover:bg-[#FFE8D1]/70'
+            }`}
+          >
+            Group Collage
+          </button>
+        </div>
+      )}
+
+      {downloadError && (
+        <div
+          role="alert"
+          className="bg-[#3D2314] text-[#FFE8D1] border-2 border-[#D97732] px-4 py-2.5 rounded-sm text-xs sm:text-sm flex items-center justify-between gap-2"
+        >
+          <span>{downloadError}</span>
+          <button
+            type="button"
+            onClick={() => setDownloadError(null)}
+            aria-label="Dismiss error"
+            className="font-bold cursor-pointer"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {viewMode === 'collage' ? (
+        <div className="w-full flex flex-col gap-3">
+          {isVotingStage && !viewerHasVoted && (
+            <p className="text-center text-xs font-serif italic text-[#6B4E31]">
+              Switch back to <strong>Individual</strong> view to cast your vote.
+            </p>
+          )}
+          <ColorHuntCollage
+            roomCode={roomCode}
+            sessionToken={sessionToken}
+            submissions={submissions}
+          />
+        </div>
+      ) : (
+        /* Responsive Individual Gallery Grid */
+        <div
+          className={`grid gap-4 sm:gap-5 ${
+            isMobileMode
+              ? 'grid-cols-1'
+              : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+          }`}
+        >
         {submissions.map((entry, idx) => {
           const color = getHuntColorById(entry.assignedColor);
           const isSelf = entry.playerId === currentPlayerId;
@@ -357,15 +486,26 @@ export default function ColorHuntGallery({
                 type="button"
                 onClick={() => setSelectedIndex(idx)}
                 aria-label={`View ${entry.displayName}'s completed layout full screen`}
-                className="w-full bg-[#FFE8D1] border-[5px] ring-1 ring-[#3D2314]/40 rounded-[2px] p-1 cursor-pointer transition-transform hover:scale-[1.01] flex items-center justify-center overflow-hidden"
+                className="w-full min-h-[180px] bg-[#FFE8D1] border-[5px] ring-1 ring-[#3D2314]/40 rounded-[2px] p-1 cursor-pointer transition-transform hover:scale-[1.01] flex items-center justify-center overflow-hidden"
                 style={{ borderColor: color?.hex ?? '#3D2314' }}
               >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={entry.imageDataUrl}
-                  alt={`${entry.displayName}'s Color Hunt entry (${color?.name ?? 'color'})`}
-                  className="w-full h-auto max-h-[360px] object-contain block"
-                />
+                {failedImages[entry.id] ? (
+                  <span className="text-xs font-mono text-[#6B4E31] px-3 py-6 text-center">
+                    Preview unavailable — tap Save to download.
+                  </span>
+                ) : (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img
+                    src={entry.imageDataUrl}
+                    alt={`${entry.displayName}'s Color Hunt entry (${color?.name ?? 'color'})`}
+                    onError={() =>
+                      setFailedImages((prev) =>
+                        prev[entry.id] ? prev : { ...prev, [entry.id]: true }
+                      )
+                    }
+                    className="w-full h-auto max-h-[360px] object-contain block"
+                  />
+                )}
               </button>
 
               {/* Voting Control */}
@@ -403,16 +543,18 @@ export default function ColorHuntGallery({
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleDownload(entry)}
-                  className="min-h-[38px] px-3 py-1.5 bg-[#FFE8D1] text-[#3D2314] border-2 border-[#3D2314] rounded-sm text-[11px] font-black uppercase tracking-wider cursor-pointer"
+                  disabled={downloadingId === entry.id}
+                  onClick={() => void handleDownload(entry)}
+                  className="min-h-[38px] px-3 py-1.5 bg-[#FFE8D1] text-[#3D2314] border-2 border-[#3D2314] rounded-sm text-[11px] font-black uppercase tracking-wider cursor-pointer disabled:opacity-50"
                 >
-                  Save
+                  {downloadingId === entry.id ? 'Saving...' : 'Save'}
                 </button>
               </div>
             </article>
           );
         })}
-      </div>
+        </div>
+      )}
 
       {/* Footer Actions */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3 pt-2">
@@ -542,10 +684,11 @@ export default function ColorHuntGallery({
 
               <button
                 type="button"
-                onClick={() => handleDownload(activeEntry)}
-                className="min-h-[42px] px-4 bg-[#D97732] text-[#FFE8D1] border-2 border-[#3D2314] rounded-sm text-xs font-black uppercase cursor-pointer"
+                disabled={downloadingId === activeEntry.id}
+                onClick={() => void handleDownload(activeEntry)}
+                className="min-h-[42px] px-4 bg-[#D97732] text-[#FFE8D1] border-2 border-[#3D2314] rounded-sm text-xs font-black uppercase cursor-pointer disabled:opacity-50"
               >
-                Save Image
+                {downloadingId === activeEntry.id ? 'Saving...' : 'Save Image'}
               </button>
 
               <button

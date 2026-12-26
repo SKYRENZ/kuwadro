@@ -1755,3 +1755,150 @@ export async function getRoomSubmissions(
   }
   return { ok: true, room: memToPublicRoom(room), submissions, votingSummary };
 }
+
+/**
+ * Returns raw image bytes for a single completed submission belonging to a room.
+ * Used by the authenticated same-origin image proxy route so downloads and
+ * client-side group collage Canvas rendering remain CORS-safe and private.
+ */
+export async function getSubmissionImageBytes(
+  rawCode: string,
+  token: string,
+  submissionId: string
+): Promise<
+  ActionResult<{ buffer: Buffer; mimeType: string; filenameBase: string }>
+> {
+  const galleryStatuses = new Set<GameRoomStatus>([
+    'comparison',
+    'voting',
+    'results',
+  ]);
+  const supabase = getSupabaseAdmin();
+
+  if (supabase) {
+    const loaded = await dbLoadRoomAndPlayers(supabase, rawCode);
+    if (!loaded.ok) return loaded;
+    const { room, players } = loaded;
+    const actor = dbAuthenticatePlayer(players, token);
+    if (!actor) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'ROOM_ACCESS_DENIED',
+        error: 'Only players in this room can download submissions.',
+      };
+    }
+    if (!galleryStatuses.has(room.status)) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'NOT_READY_FOR_COMPARISON',
+        error: 'Submissions remain private until all active players have finished.',
+      };
+    }
+
+    const { data: sub, error: subErr } = await supabase
+      .from('color_hunt_submissions')
+      .select('*')
+      .eq('id', submissionId)
+      .eq('room_id', room.id)
+      .maybeSingle<DbSubmissionRow>();
+
+    if (subErr || !sub) {
+      return {
+        ok: false,
+        status: 404,
+        code: 'SUBMISSION_NOT_FOUND',
+        error: 'Submission image not found.',
+      };
+    }
+
+    const { data: fileBlob, error: dlErr } = await supabase.storage
+      .from(COLOR_HUNT_STORAGE_BUCKET)
+      .download(sub.image_path);
+
+    if (dlErr || !fileBlob) {
+      console.error('[ColorHunt] Storage download error:', {
+        message: dlErr?.message,
+      });
+      return {
+        ok: false,
+        status: 500,
+        code: 'DOWNLOAD_FAILED',
+        error: 'Unable to retrieve image from storage.',
+      };
+    }
+
+    const owner = players.find((p) => p.id === sub.player_id);
+    const safeName =
+      (owner?.display_name ?? 'player')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'player';
+    const ext =
+      sub.mime_type === 'image/webp'
+        ? 'webp'
+        : sub.mime_type === 'image/jpeg'
+        ? 'jpg'
+        : 'png';
+
+    return {
+      ok: true,
+      buffer: Buffer.from(await fileBlob.arrayBuffer()),
+      mimeType: sub.mime_type || fileBlob.type || 'image/png',
+      filenameBase: `kuwadro-color-hunt-${room.room_code.toLowerCase()}-${safeName}.${ext}`,
+    };
+  }
+
+  // Memory fallback
+  const lookup = memGetMutableRoom(rawCode);
+  if (!lookup.ok) return lookup;
+  const { room } = lookup;
+  const actor = memAuthenticatePlayer(room, token);
+  if (!actor) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'ROOM_ACCESS_DENIED',
+      error: 'Only players in this room can download submissions.',
+    };
+  }
+  if (!galleryStatuses.has(room.status)) {
+    return {
+      ok: false,
+      status: 409,
+      code: 'NOT_READY_FOR_COMPARISON',
+      error: 'Submissions remain private until all active players have finished.',
+    };
+  }
+  const sub = room.submissions.find((s) => s.id === submissionId);
+  if (!sub) {
+    return {
+      ok: false,
+      status: 404,
+      code: 'SUBMISSION_NOT_FOUND',
+      error: 'Submission image not found.',
+    };
+  }
+  const parsed = parseDataUrl(sub.imageDataUrl);
+  if (!parsed) {
+    return {
+      ok: false,
+      status: 500,
+      code: 'INVALID_IMAGE',
+      error: 'Stored image could not be decoded.',
+    };
+  }
+  const owner = room.players.find((p) => p.id === sub.playerId);
+  const safeName =
+    (owner?.displayName ?? 'player')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || 'player';
+  return {
+    ok: true,
+    buffer: parsed.buffer,
+    mimeType: parsed.mimeType,
+    filenameBase: `kuwadro-color-hunt-${room.roomCode.toLowerCase()}-${safeName}.${parsed.ext}`,
+  };
+}

@@ -23,8 +23,8 @@ export default function ColorHuntEntryPage() {
       >
         <div className="grid grid-cols-[auto_1fr_auto] items-center gap-2 sm:gap-4">
           <Link
-            href="/"
-            aria-label="Back to home"
+            href="/modes"
+            aria-label="Back to mode selection"
             className="min-h-[38px] min-w-[38px] sm:min-h-[40px] text-[#FFE8D1] bg-[#8B4513] font-bold border-2 border-[#3D2314] px-2.5 sm:px-4 py-1.5 text-xs sm:text-sm hover:translate-x-[1px] hover:translate-y-[1px] shadow-[3px_3px_0_0_#3D2314] hover:shadow-[2px_2px_0_0_#3D2314] active:translate-x-[3px] active:translate-y-[3px] active:shadow-none transition-all inline-flex gap-1.5 items-center justify-center rounded-sm whitespace-nowrap shrink-0"
           >
             <span aria-hidden="true" className="text-sm sm:text-base leading-none">←</span>
