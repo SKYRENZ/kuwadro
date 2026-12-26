@@ -7,7 +7,7 @@ import InterfaceModeToggle from '@/components/InterfaceModeToggle';
 import { useInterfaceMode } from '@/components/InterfaceModeProvider';
 import ColorHuntCapture from '@/components/ColorHuntCapture';
 import ColorHuntGallery from '@/components/ColorHuntGallery';
-import RoomQrCard from '@/components/RoomQrCard';
+import ColorHuntLobby from '@/components/ColorHuntLobby';
 import { getLayoutById } from '@/lib/layouts';
 import {
   type GameRoomPublic,
@@ -38,6 +38,7 @@ export default function ColorHuntRoomPage() {
   const [room, setRoom] = useState<GameRoomPublic | null>(null);
   const [session, setSession] = useState<RoomSession | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [connectionWarning, setConnectionWarning] = useState<string | null>(null);
   const [stopPolling, setStopPolling] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -46,10 +47,6 @@ export default function ColorHuntRoomPage() {
   // Guest join form state
   const [joinName, setJoinName] = useState('');
   const [joinColorId, setJoinColorId] = useState<string>('');
-
-  // Local name editor state for joined players
-  const [editingName, setEditingName] = useState(false);
-  const [draftName, setDraftName] = useState('');
 
   const fetchRoom = useCallback(async () => {
     if (!code) return;
@@ -62,6 +59,7 @@ export default function ColorHuntRoomPage() {
       const data = (await res.json().catch(() => ({}))) as Partial<JoinValidationResponse>;
       if (!res.ok || !data.valid || !data.room) {
         setError(data.error || 'Room not found.');
+        setConnectionWarning(null);
         setRoom(null);
         // Stop polling immediately on permanent errors (404/410/400/403 or DB permission error)
         if (
@@ -75,6 +73,7 @@ export default function ColorHuntRoomPage() {
         }
       } else {
         setError(null);
+        setConnectionWarning(null);
         setStopPolling(data.room.status === 'closed');
         setRoom(data.room);
         if (
@@ -90,7 +89,14 @@ export default function ColorHuntRoomPage() {
         }
       }
     } catch {
-      setError('Connection unavailable. Please refresh to try again.');
+      setRoom((existing) => {
+        if (existing) {
+          setConnectionWarning('Connection interrupted — retrying automatically.');
+          return existing;
+        }
+        setError('Connection unavailable. Please refresh to try again.');
+        return null;
+      });
     } finally {
       setIsLoading(false);
     }
@@ -222,7 +228,6 @@ export default function ColorHuntRoomPage() {
         return;
       }
       setRoom(data.room);
-      setEditingName(false);
     } catch {
       setActionError('Connection unavailable. Please try again.');
     } finally {
@@ -301,13 +306,8 @@ export default function ColorHuntRoomPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room?.roomCode, session?.isHost, session?.token]);
 
-  const canHostStart = Boolean(
-    room &&
-      room.players.length >= 2 &&
-      room.players.every((p) => p.isReady && Boolean(p.assignedColor))
-  );
-
   const playerColor = getColorInfo(currentPlayer?.assignedColor ?? null);
+  const isLobby = room?.status === 'lobby';
 
   return (
     <main className="min-h-dvh bg-[#EFE6D5] flex flex-col items-center kuwadro-page font-sans text-[#3D2314] relative overflow-x-clip">
@@ -316,7 +316,7 @@ export default function ColorHuntRoomPage() {
 
       <header
         className={`relative z-30 w-full mx-auto mb-4 sm:mb-6 ${
-          isMobileMode ? 'max-w-md' : 'max-w-4xl'
+          isMobileMode ? 'max-w-md' : 'max-w-5xl'
         }`}
       >
         <div className="grid grid-cols-[auto_1fr_auto] items-center gap-2 sm:gap-4">
@@ -330,9 +330,9 @@ export default function ColorHuntRoomPage() {
           </Link>
 
           <h1
-            className="text-[clamp(1.15rem,4.5vw,2rem)] font-black text-[#3D2314] tracking-tight uppercase drop-shadow-sm text-center leading-tight truncate font-mono"
+            className="text-[clamp(1.1rem,4vw,1.75rem)] font-black text-[#3D2314] tracking-tight uppercase drop-shadow-sm text-center leading-tight truncate font-mono"
           >
-            {room ? room.roomCode : 'Color Hunt'}
+            {room && !isLobby ? room.roomCode : 'Color Hunt'}
           </h1>
 
           <InterfaceModeToggle />
@@ -344,7 +344,8 @@ export default function ColorHuntRoomPage() {
           isMobileMode
             ? 'max-w-md'
             : room &&
-              (room.status === 'comparison' ||
+              (room.status === 'lobby' ||
+                room.status === 'comparison' ||
                 room.status === 'voting' ||
                 room.status === 'results')
             ? 'max-w-5xl'
@@ -526,316 +527,27 @@ export default function ColorHuntRoomPage() {
           )
         ) : (
           /* ───── ACTIVE LOBBY ───── */
-          <div className="flex flex-col gap-4">
-            {/* Room Code & Invite Card */}
-            <div className="bg-[#3D2314] text-[#FFE8D1] border-4 border-[#3D2314] rounded-sm shadow-[6px_6px_0_0_#D97732] p-4 sm:p-5">
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                <div>
-                  <span className="text-[10px] font-black uppercase tracking-[0.2em] text-[#D97732] block">
-                    {session?.isHost ? 'Host Lobby' : 'Room Lobby'}
-                  </span>
-                  <div className="font-mono text-2xl sm:text-3xl font-black tracking-[0.18em]">
-                    {room.roomCode}
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 text-xs font-mono">
-                  <span className="px-2.5 py-1 bg-[#2D1B11] border border-[#FFE8D1]/25 rounded-sm">
-                    {room.playerCount} / {room.maxPlayers} Players
-                  </span>
-                  <span className="px-2.5 py-1 bg-[#D97732] border border-[#FFE8D1] rounded-sm font-bold">
-                    {layout?.name} ({layout?.count})
-                  </span>
-                </div>
-              </div>
-
-              {/* QR Code, Copy Link, Share Link, Save QR */}
-              <RoomQrCard roomCode={room.roomCode} inviteUrl={inviteUrl} />
-            </div>
-
-            {/* Unjoined Guest Registration Form */}
-            {!currentPlayer && (
-              <form
-                onSubmit={handleJoinSubmit}
-                className="bg-[#E2D2B8] border-4 border-[#3D2314] rounded-sm shadow-[6px_6px_0_0_#3D2314] p-4 sm:p-5 flex flex-col gap-3.5"
-              >
-                <h2 className="text-sm font-black uppercase tracking-[0.16em] text-[#3D2314]">
-                  Join This Room
-                </h2>
-                <input
-                  type="text"
-                  value={joinName}
-                  onChange={(e) => setJoinName(e.target.value)}
-                  maxLength={24}
-                  placeholder="Enter your display name"
-                  required
-                  className="w-full min-h-[44px] px-3 py-2 bg-[#FFE8D1] text-[#3D2314] border-2 border-[#3D2314] rounded-sm text-sm font-bold"
-                />
-
-                {room.colorAssignmentMode === 'manual' && (
-                  <div>
-                    <p className="text-[11px] font-bold uppercase text-[#6B4E31] mb-1.5">
-                      Pick Your Color
-                    </p>
-                    <div className="grid grid-cols-5 sm:grid-cols-10 gap-2">
-                      {HUNT_COLORS.map((color) => {
-                        const disabled =
-                          !room.allowDuplicateColors &&
-                          takenColors.has(color.id);
-                        const selected = joinColorId === color.id;
-                        return (
-                          <button
-                            key={color.id}
-                            type="button"
-                            disabled={disabled}
-                            aria-label={`Select ${color.name}${disabled ? ' (taken)' : ''}`}
-                            aria-pressed={selected}
-                            onClick={() => setJoinColorId(color.id)}
-                            className={`h-9 rounded-sm border-2 transition-transform cursor-pointer disabled:opacity-25 disabled:cursor-not-allowed ${
-                              selected
-                                ? 'border-[#3D2314] scale-110 ring-2 ring-[#D97732]'
-                                : 'border-[#3D2314]/50'
-                            }`}
-                            style={{ backgroundColor: color.hex }}
-                            title={color.name}
-                          />
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={isBusy}
-                  className="w-full min-h-[46px] bg-[#D97732] hover:bg-[#c96622] text-[#FFE8D1] border-2 border-[#3D2314] rounded-sm font-black text-xs sm:text-sm uppercase tracking-widest shadow-[3px_3px_0_0_#3D2314] cursor-pointer disabled:opacity-50"
-                >
-                  {isBusy ? 'Joining...' : 'Join Lobby'}
-                </button>
-              </form>
-            )}
-
-            {/* Player List */}
-            <div className="bg-[#E2D2B8] border-4 border-[#3D2314] rounded-sm shadow-[6px_6px_0_0_#3D2314] p-4 sm:p-5">
-              <div className="flex items-center justify-between mb-3">
-                <h2 className="text-xs font-black uppercase tracking-[0.2em] text-[#8B4513]">
-                  Players ({room.playerCount}/{room.maxPlayers})
-                </h2>
-                <span className="text-[10px] font-mono uppercase text-[#6B4E31]">
-                  {room.colorAssignmentMode} colors
-                  {room.allowDuplicateColors ? ' · dupes OK' : ' · unique'}
-                </span>
-              </div>
-
-              <ul className="flex flex-col gap-2">
-                {room.players.map((player) => {
-                  const color = getColorInfo(player.assignedColor);
-                  const isMe = player.id === currentPlayer?.id;
-                  return (
-                    <li
-                      key={player.id}
-                      className={`flex items-center justify-between gap-2 p-2.5 rounded-sm border-2 ${
-                        isMe
-                          ? 'bg-[#FFE8D1] border-[#D97732]'
-                          : 'bg-[#FFE8D1]/80 border-[#3D2314]/30'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span
-                          className="w-5 h-5 rounded-full border-2 border-[#3D2314] shrink-0"
-                          style={{
-                            backgroundColor: color?.hex ?? '#E2D2B8',
-                          }}
-                          title={color?.name ?? 'No color yet'}
-                        />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="font-black text-sm text-[#3D2314] truncate">
-                              {player.displayName}
-                              {isMe ? ' (You)' : ''}
-                            </span>
-                            {player.isHost && (
-                              <span className="text-[9px] font-black uppercase px-1.5 py-0.5 bg-[#3D2314] text-[#FFE8D1] rounded-sm">
-                                Host
-                              </span>
-                            )}
-                          </div>
-                          <span className="text-[10px] font-mono text-[#6B4E31] uppercase">
-                            {color?.name ?? 'Pick a color'}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span
-                          className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-sm border ${
-                            player.isReady
-                              ? 'bg-[#16A34A] text-white border-[#3D2314]'
-                              : 'bg-[#E2D2B8] text-[#6B4E31] border-[#3D2314]/30'
-                          }`}
-                        >
-                          {player.isReady ? 'Ready' : 'Waiting'}
-                        </span>
-
-                        {session?.isHost && !player.isHost && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleHostAction('remove', player.id)}
-                            aria-label={`Remove ${player.displayName}`}
-                            className="min-h-[30px] px-2 text-[10px] font-black uppercase bg-[#3D2314] text-[#FFE8D1] rounded-sm cursor-pointer hover:bg-[#DC2626] disabled:opacity-50"
-                          >
-                            Remove
-                          </button>
-                        )}
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-
-            {/* Joined Player Controls */}
-            {currentPlayer && (
-              <div className="bg-[#FFE8D1] border-4 border-[#3D2314] rounded-sm shadow-[6px_6px_0_0_#3D2314] p-4 sm:p-5 flex flex-col gap-4">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <span className="text-xs font-black uppercase tracking-[0.18em] text-[#8B4513]">
-                    Your Settings
-                  </span>
-                  {editingName ? (
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="text"
-                        value={draftName}
-                        onChange={(e) => setDraftName(e.target.value)}
-                        maxLength={24}
-                        className="min-h-[34px] px-2 bg-white border-2 border-[#3D2314] rounded-sm text-xs font-bold"
-                      />
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => updatePlayer({ displayName: draftName })}
-                        className="min-h-[34px] px-2.5 bg-[#D97732] text-[#FFE8D1] border-2 border-[#3D2314] rounded-sm text-[10px] font-black uppercase cursor-pointer"
-                      >
-                        Save
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setEditingName(false)}
-                        className="min-h-[34px] px-2 text-[10px] font-bold uppercase cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDraftName(currentPlayer.displayName);
-                        setEditingName(true);
-                      }}
-                      className="text-[11px] font-bold underline text-[#8B4513] cursor-pointer"
-                    >
-                      Change Name
-                    </button>
-                  )}
-                </div>
-
-                {/* Manual Color Picker */}
-                {room.colorAssignmentMode === 'manual' && (
-                  <div>
-                    <p className="text-[10px] font-black uppercase text-[#6B4E31] mb-1.5">
-                      Your Color
-                    </p>
-                    <div className="grid grid-cols-5 sm:grid-cols-10 gap-2">
-                      {HUNT_COLORS.map((color) => {
-                        const disabled =
-                          !room.allowDuplicateColors &&
-                          takenColors.has(color.id);
-                        const selected = currentPlayer.assignedColor === color.id;
-                        return (
-                          <button
-                            key={color.id}
-                            type="button"
-                            disabled={disabled || isBusy}
-                            aria-label={`Choose ${color.name}${disabled ? ' (taken)' : ''}`}
-                            aria-pressed={selected}
-                            onClick={() => updatePlayer({ colorId: color.id })}
-                            className={`h-9 rounded-sm border-2 transition-transform cursor-pointer disabled:opacity-25 disabled:cursor-not-allowed ${
-                              selected
-                                ? 'border-[#3D2314] scale-110 ring-2 ring-[#D97732]'
-                                : 'border-[#3D2314]/50'
-                            }`}
-                            style={{ backgroundColor: color.hex }}
-                            title={color.name}
-                          />
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {/* Ready & Leave */}
-                <div className="flex flex-col sm:flex-row gap-2.5">
-                  <button
-                    type="button"
-                    disabled={isBusy || (!currentPlayer.isReady && !currentPlayer.assignedColor)}
-                    onClick={() =>
-                      updatePlayer({ isReady: !currentPlayer.isReady })
-                    }
-                    className={`flex-1 min-h-[46px] border-2 border-[#3D2314] rounded-sm font-black text-xs sm:text-sm uppercase tracking-wider cursor-pointer disabled:opacity-50 ${
-                      currentPlayer.isReady
-                        ? 'bg-[#16A34A] text-white shadow-[3px_3px_0_0_#3D2314]'
-                        : 'bg-[#D97732] text-[#FFE8D1] shadow-[3px_3px_0_0_#3D2314]'
-                    }`}
-                  >
-                    {currentPlayer.isReady ? 'Ready ✓ (Click to Unready)' : 'Mark Ready'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={handleLeave}
-                    className="min-h-[46px] px-5 bg-[#E2D2B8] text-[#3D2314] border-2 border-[#3D2314] rounded-sm font-bold text-xs uppercase tracking-wider cursor-pointer disabled:opacity-50"
-                  >
-                    Leave Room
-                  </button>
-                </div>
-
-                {/* Host-Only Controls */}
-                {session?.isHost && (
-                  <div className="pt-3 border-t-2 border-[#3D2314]/20 flex flex-col gap-2">
-                    <span className="text-[10px] font-black uppercase tracking-[0.18em] text-[#8B4513]">
-                      Host Controls
-                    </span>
-                    <div className="flex flex-col sm:flex-row gap-2.5">
-                      <button
-                        type="button"
-                        disabled={isBusy || !canHostStart}
-                        onClick={() => handleHostAction('start')}
-                        className="flex-1 min-h-[48px] bg-[#3D2314] text-[#FFE8D1] border-2 border-[#D97732] rounded-sm font-black text-xs sm:text-sm uppercase tracking-widest shadow-[3px_3px_0_0_#D97732] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-                      >
-                        Start Game
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => handleHostAction('close')}
-                        className="min-h-[48px] px-5 bg-[#DC2626] text-white border-2 border-[#3D2314] rounded-sm font-bold text-xs uppercase tracking-wider cursor-pointer disabled:opacity-50"
-                      >
-                        Close Room
-                      </button>
-                    </div>
-                    {!canHostStart && (
-                      <p className="text-[11px] text-[#6B4E31] font-serif italic">
-                        {room.players.length < 2
-                          ? 'Need at least 2 players to start.'
-                          : 'Waiting for every player to pick a color and mark Ready.'}
-                      </p>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+          <ColorHuntLobby
+            room={room}
+            session={session}
+            currentPlayer={currentPlayer}
+            layout={layout}
+            inviteUrl={inviteUrl}
+            isMobileMode={isMobileMode}
+            isBusy={isBusy}
+            connectionWarning={connectionWarning}
+            takenColors={takenColors}
+            joinName={joinName}
+            joinColorId={joinColorId}
+            onJoinNameChange={setJoinName}
+            onJoinColorChange={setJoinColorId}
+            onJoinSubmit={handleJoinSubmit}
+            onUpdatePlayer={updatePlayer}
+            onLeave={handleLeave}
+            onHostAction={(action, targetPlayerId) =>
+              handleHostAction(action, targetPlayerId)
+            }
+          />
         )}
       </section>
     </main>
